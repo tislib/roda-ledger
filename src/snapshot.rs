@@ -2,12 +2,13 @@ use crate::balance::Balance;
 use crate::entities::{EntryKind, WalEntry};
 use arc_swap::ArcSwap;
 use crossbeam_queue::ArrayQueue;
-use crossbeam_skiplist::SkipMap;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::thread::JoinHandle;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::Mutex;
+use std::thread::{JoinHandle};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -17,29 +18,12 @@ pub struct Checkpoint {
     pub last_wal_position: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Ord, PartialOrd)]
-pub struct BalanceCheckpoint {
-    pub account_id: u64,
-    pub checkpoint: u64,
-}
-
-impl BalanceCheckpoint {
-    pub fn new(account_id: u64, checkpoint: u64) -> Self {
-        Self {
-            account_id,
-            checkpoint,
-        }
-    }
-
-    pub fn range(account_id: u64) -> std::ops::Range<Self> {
-        Self::new(account_id, 0)..Self::new(account_id + 1, 0)
-    }
-}
-
 pub struct Snapshot {
     inbound: Arc<ArrayQueue<WalEntry>>,
-    // Store as (account_id, checkpoint) -> Balance
-    balances: Arc<SkipMap<BalanceCheckpoint, Balance>>,
+    current_balances_reader: Mutex<evmap::ReadHandle<u64, Balance>>,
+    current_balances_writer: Mutex<Option<evmap::WriteHandle<u64, Balance>>>,
+    snapshot_balances_reader: Mutex<evmap::ReadHandle<u64, Balance>>,
+    snapshot_balances_writer: Mutex<Option<evmap::WriteHandle<u64, Balance>>>,
     last_processed_transaction_id: Arc<AtomicU64>,
     checkpoint: Arc<ArcSwap<Checkpoint>>,
     checkpoint_requested: Arc<AtomicBool>,
@@ -52,7 +36,9 @@ pub struct Snapshot {
 
 pub struct SnapshotRunner {
     inbound: Arc<ArrayQueue<WalEntry>>,
-    balances: Arc<SkipMap<BalanceCheckpoint, Balance>>,
+    current_balances_writer: evmap::WriteHandle<u64, Balance>,
+    snapshot_balances_writer: evmap::WriteHandle<u64, Balance>,
+    local_cache: HashMap<u64, Balance>,
     last_processed_transaction_id: Arc<AtomicU64>,
     checkpoint: Arc<ArcSwap<Checkpoint>>,
     checkpoint_requested: Arc<AtomicBool>,
@@ -61,7 +47,7 @@ pub struct SnapshotRunner {
 }
 
 pub struct SnapshotStorer {
-    balances: Arc<SkipMap<BalanceCheckpoint, Balance>>,
+    snapshot_balances_reader: evmap::ReadHandle<u64, Balance>,
     checkpoint: Arc<ArcSwap<Checkpoint>>,
     checkpoint_requested: Arc<AtomicBool>,
     location: Option<PathBuf>,
@@ -89,9 +75,15 @@ impl Snapshot {
             Some(path.to_path_buf())
         };
 
+        let (current_balances_reader, current_balances_writer) = evmap::new::<u64, Balance>();
+        let (snapshot_balances_reader, snapshot_balances_writer) = evmap::new::<u64, Balance>();
+
         Self {
             inbound,
-            balances: Arc::new(SkipMap::new()),
+            current_balances_reader: Mutex::new(current_balances_reader),
+            current_balances_writer: Mutex::new(Some(current_balances_writer)),
+            snapshot_balances_reader: Mutex::new(snapshot_balances_reader),
+            snapshot_balances_writer: Mutex::new(Some(snapshot_balances_writer)),
             last_processed_transaction_id: Arc::new(Default::default()),
             checkpoint: Arc::new(ArcSwap::new(Arc::new(Checkpoint::default()))),
             checkpoint_requested: Arc::new(AtomicBool::new(false)),
@@ -104,9 +96,36 @@ impl Snapshot {
     }
 
     pub fn start(&self) -> Vec<JoinHandle<()>> {
+        let current_balances_writer = self
+            .current_balances_writer
+            .lock()
+            .unwrap()
+            .take()
+            .expect("Snapshot already started");
+        let snapshot_balances_writer = self
+            .snapshot_balances_writer
+            .lock()
+            .unwrap()
+            .take()
+            .expect("Snapshot already started");
+        let current_reader_clone = self.current_balances_reader.lock().unwrap().clone();
+        let snapshot_reader_clone = self.snapshot_balances_reader.lock().unwrap().clone();
+
+        let mut local_cache = HashMap::new();
+        // Initialize local cache from reader
+        if let Some(guard) = current_reader_clone.read() {
+            for (&k, v) in guard.iter() {
+                if let Some(&val) = v.iter().next() {
+                    local_cache.insert(k, val);
+                }
+            }
+        }
+
         let runner = SnapshotRunner {
             inbound: self.inbound.clone(),
-            balances: self.balances.clone(),
+            current_balances_writer,
+            snapshot_balances_writer,
+            local_cache,
             last_processed_transaction_id: self.last_processed_transaction_id.clone(),
             checkpoint: self.checkpoint.clone(),
             checkpoint_requested: self.checkpoint_requested.clone(),
@@ -122,7 +141,7 @@ impl Snapshot {
             .unwrap();
 
         let storer = SnapshotStorer {
-            balances: self.balances.clone(),
+            snapshot_balances_reader: snapshot_reader_clone.clone(),
             checkpoint: self.checkpoint.clone(),
             checkpoint_requested: self.checkpoint_requested.clone(),
             location: self.location.clone(),
@@ -157,21 +176,26 @@ impl Snapshot {
 
     pub fn reprocess_transaction(&self, wal_entry: WalEntry) {
         let tx_id = wal_entry.tx_id();
+        let mut current_writer_guard = self.current_balances_writer.lock().unwrap();
+        let current_writer = current_writer_guard.as_mut().expect("Snapshot already started");
+        let mut snapshot_writer_guard = self.snapshot_balances_writer.lock().unwrap();
+        let snapshot_writer = snapshot_writer_guard.as_mut().expect("Snapshot already started");
+
         match wal_entry {
             WalEntry::Metadata(m) => {
                 self.pending_entries.store(m.entry_count, Ordering::Relaxed);
             }
             WalEntry::Entry(e) => {
-                let checkpoint_id = self.checkpoint.load().checkpoint_id;
                 let balance = self.get_balance(e.account_id);
                 let new_balance = match e.kind {
                     EntryKind::Credit => balance.saturating_sub(e.amount as i64),
                     EntryKind::Debit => balance.saturating_add(e.amount as i64),
                 };
-                self.balances.insert(
-                    BalanceCheckpoint::new(e.account_id, checkpoint_id),
-                    new_balance,
-                );
+                current_writer.update(e.account_id, new_balance);
+                current_writer.refresh();
+                snapshot_writer.update(e.account_id, new_balance);
+                snapshot_writer.refresh();
+
                 let current = self.pending_entries.load(Ordering::Relaxed);
                 if current > 0 {
                     self.pending_entries.store(current - 1, Ordering::Relaxed);
@@ -188,6 +212,11 @@ impl Snapshot {
         if self.in_memory || self.location.is_none() {
             return Ok(());
         }
+
+        let mut current_writer_guard = self.current_balances_writer.lock().unwrap();
+        let current_writer = current_writer_guard.as_mut().expect("Snapshot already started");
+        let mut snapshot_writer_guard = self.snapshot_balances_writer.lock().unwrap();
+        let snapshot_writer = snapshot_writer_guard.as_mut().expect("Snapshot already started");
 
         let location = self.location.as_ref().unwrap();
         let final_path = location.join("snapshot.bin");
@@ -225,54 +254,37 @@ impl Snapshot {
                     let account_id = u64::from_le_bytes(buf_u64);
                     file.read_exact(&mut balance_buf)?;
                     let balance: Balance = *bytemuck::from_bytes(&balance_buf);
-                    self.balances
-                        .insert(BalanceCheckpoint::new(account_id, checkpoint_id), balance);
+                    current_writer.update(account_id, balance);
+                    snapshot_writer.update(account_id, balance);
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
                 Err(e) => return Err(e),
             }
         }
-
+        current_writer.refresh();
+        snapshot_writer.refresh();
         Ok(())
     }
 
     pub fn get_all_balances(&self) -> Vec<(u64, Balance)> {
+        let reader = self.current_balances_reader.lock().unwrap();
         let mut results = Vec::new();
-        let mut last_account_id = None;
-        let mut last_balance = None;
-
-        for entry in self.balances.iter() {
-            let key = entry.key();
-            if Some(key.account_id) == last_account_id {
-                last_balance = Some(*entry.value());
-            } else {
-                if let (Some(id), Some(bal)) = (last_account_id, last_balance) {
-                    results.push((id, bal));
+        if let Some(guard) = reader.read() {
+            for (&k, v) in guard.iter() {
+                if let Some(&val) = v.iter().next() {
+                    results.push((k, val));
                 }
-                last_account_id = Some(key.account_id);
-                last_balance = Some(*entry.value());
             }
-        }
-        if let (Some(id), Some(bal)) = (last_account_id, last_balance) {
-            results.push((id, bal));
         }
         results
     }
 
     pub fn get_balance(&self, account_id: u64) -> Balance {
-        // Find the highest checkpoint for the account.
-        // SkipMap keys are sorted by account_id ASC, then checkpoint ASC.
-        // range((account_id, u64::MAX)..) would give entries starting from (account_id, MAX), which is wrong.
-        // We need to look at entries for account_id and take the last one.
-        // Or we can use range(BalanceCheckpoint::new(account_id, 0)..BalanceCheckpoint::new(account_id + 1, 0)) and take last.
-        if let Some(entry) = self
-            .balances
-            .range(BalanceCheckpoint::range(account_id))
-            .next_back()
-        {
-            return *entry.value();
-        }
-        0
+        let reader = self.current_balances_reader.lock().unwrap();
+        reader
+            .get(&account_id)
+            .and_then(|v| v.iter().next().copied())
+            .unwrap_or(0)
     }
 }
 
@@ -282,7 +294,9 @@ impl SnapshotRunner {
         let mut last_wal_position = self.checkpoint.load().last_wal_position;
 
         while self.running.load(Ordering::Relaxed) {
-            if let Some(wal_entry) = self.inbound.pop() {
+            let mut processed_count = 0;
+            while let Some(wal_entry) = self.inbound.pop() {
+                processed_count += 1;
                 last_transaction_id = wal_entry.tx_id();
                 last_wal_position += 33; // Each entry is 33 bytes (1 kind + 32 struct)
 
@@ -291,44 +305,50 @@ impl SnapshotRunner {
                         self.pending_entries = m.entry_count;
                     }
                     WalEntry::Entry(e) => {
-                        let checkpoint_id = self.checkpoint.load().checkpoint_id;
-                        let balance = if let Some(entry) = self
-                            .balances
-                            .range(BalanceCheckpoint::range(e.account_id))
-                            .next_back()
-                        {
-                            *entry.value()
-                        } else {
-                            0
-                        };
+                        let balance = self.local_cache.get(&e.account_id).copied().unwrap_or(0);
                         let new_balance = match e.kind {
                             EntryKind::Credit => balance.saturating_sub(e.amount as i64),
                             EntryKind::Debit => balance.saturating_add(e.amount as i64),
                         };
-                        self.balances.insert(
-                            BalanceCheckpoint::new(e.account_id, checkpoint_id),
-                            new_balance,
-                        );
+                        self.local_cache.insert(e.account_id, new_balance);
+                        self.current_balances_writer.update(e.account_id, new_balance);
+                        self.snapshot_balances_writer.update(e.account_id, new_balance);
+
                         if self.pending_entries > 0 {
                             self.pending_entries -= 1;
                         }
                     }
                 }
                 if self.pending_entries == 0 {
+                    // Ensure readers see updates before we advance the visible last_processed_transaction_id
+                    self.current_balances_writer.refresh();
                     self.last_processed_transaction_id
                         .store(last_transaction_id, Ordering::Relaxed);
                 }
-            } else {
-                if self.checkpoint_requested.load(Ordering::Relaxed) && self.pending_entries == 0 {
-                    let cp = self.checkpoint.load();
-                    let new_checkpoint = Checkpoint {
-                        checkpoint_id: cp.checkpoint_id + 1,
-                        last_transaction_id,
-                        last_wal_position,
-                    };
-                    self.checkpoint.store(Arc::new(new_checkpoint));
-                    self.checkpoint_requested.store(false, Ordering::Relaxed);
+
+                if processed_count >= 1000 {
+                    break;
                 }
+            }
+
+            if processed_count > 0 {
+                self.current_balances_writer.refresh();
+            }
+
+            if self.checkpoint_requested.load(Ordering::Relaxed) && self.pending_entries == 0 {
+                let cp = self.checkpoint.load();
+                let new_checkpoint = Checkpoint {
+                    checkpoint_id: cp.checkpoint_id + 1,
+                    last_transaction_id,
+                    last_wal_position,
+                };
+                self.checkpoint.store(Arc::new(new_checkpoint));
+                self.checkpoint_requested.store(false, Ordering::Relaxed);
+                self.current_balances_writer.refresh();
+                self.snapshot_balances_writer.refresh();
+            }
+
+            if processed_count == 0 {
                 std::thread::yield_now();
             }
         }
@@ -361,42 +381,21 @@ impl SnapshotStorer {
                 std::thread::sleep(Duration::from_millis(10));
             }
 
-            let checkpoint = self.checkpoint.load();
-
-            // Collect all balances up to current checkpoint_id
-            let balances = self.collect_balances(checkpoint.checkpoint_id);
+            // Collect all balances
+            let mut balances = Vec::new();
+            if let Some(guard) = self.snapshot_balances_reader.read() {
+                for (&k, v) in guard.iter() {
+                    if let Some(&val) = v.iter().next() {
+                        balances.push((k, val));
+                    }
+                }
+            }
+            balances.sort_by_key(|b| b.0);
 
             if let Err(e) = self.save_snapshot(balances) {
                 eprintln!("Failed to save snapshot: {}", e);
             }
         }
-    }
-
-    fn collect_balances(&self, up_to_checkpoint: u64) -> Vec<(u64, Balance)> {
-        let mut results = Vec::new();
-        let mut last_account_id = None;
-        let mut last_balance = None;
-
-        for entry in self.balances.iter() {
-            let key = entry.key();
-            if key.checkpoint > up_to_checkpoint {
-                continue;
-            }
-
-            if Some(key.account_id) == last_account_id {
-                last_balance = Some(*entry.value());
-            } else {
-                if let (Some(id), Some(bal)) = (last_account_id, last_balance) {
-                    results.push((id, bal));
-                }
-                last_account_id = Some(key.account_id);
-                last_balance = Some(*entry.value());
-            }
-        }
-        if let (Some(id), Some(bal)) = (last_account_id, last_balance) {
-            results.push((id, bal));
-        }
-        results
     }
 
     fn save_snapshot(&self, balances: Vec<(u64, Balance)>) -> std::io::Result<()> {
