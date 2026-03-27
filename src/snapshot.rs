@@ -321,7 +321,7 @@ impl SnapshotRunner {
                 }
                 if self.pending_entries == 0 {
                     // Ensure readers see updates before we advance the visible last_processed_transaction_id
-                    self.current_balances_writer.refresh();
+                    // self.current_balances_writer.refresh();
                     self.last_processed_transaction_id
                         .store(last_transaction_id, Ordering::Relaxed);
                 }

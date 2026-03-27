@@ -1,0 +1,511 @@
+{
+  "scenario_name": "spike",
+  "duration": {
+    "secs": 21,
+    "nanos": 197006660
+  },
+  "metrics_over_time": [
+    {
+      "timestamp": {
+        "secs": 1,
+        "nanos": 120865410
+      },
+      "tx_per_sec": {
+        "compute": 1406524.0467614653,
+        "commit": 1405846.2220485006,
+        "snapshot": 1405678.2566870765
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 121
+      },
+      "cpu_usage": 361.84064,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 2,
+        "nanos": 124662139
+      },
+      "tx_per_sec": {
+        "compute": 1451642.018358977,
+        "commit": 1451642.018358977,
+        "snapshot": 1451755.5872866476
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 122
+      },
+      "cpu_usage": 400.49692,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 3,
+        "nanos": 128555646
+      },
+      "tx_per_sec": {
+        "compute": 1438252.6803023196,
+        "commit": 1438252.6803023196,
+        "snapshot": 1438142.1098460963
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 123
+      },
+      "cpu_usage": 400.99503,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 4,
+        "nanos": 132409644
+      },
+      "tx_per_sec": {
+        "compute": 1445708.8481882166,
+        "commit": 1445777.5833120556,
+        "snapshot": 1445697.890414851
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 124
+      },
+      "cpu_usage": 401.49442,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 5,
+        "nanos": 136335670
+      },
+      "tx_per_sec": {
+        "compute": 1423984.2835494492,
+        "commit": 1423914.55725347,
+        "snapshot": 1423990.2600891045
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 124
+      },
+      "cpu_usage": 401.995,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 6,
+        "nanos": 140066579
+      },
+      "tx_per_sec": {
+        "compute": 1363660.4207369806,
+        "commit": 1363661.417021478,
+        "snapshot": 1363623.5582105753
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 128
+      },
+      "cpu_usage": 400.49692,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 7,
+        "nanos": 144006886
+      },
+      "tx_per_sec": {
+        "compute": 1435455.2436921273,
+        "commit": 1435454.2476160165,
+        "snapshot": 1435584.7335865002
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 127
+      },
+      "cpu_usage": 400.49814,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 8,
+        "nanos": 147738305
+      },
+      "tx_per_sec": {
+        "compute": 1458549.5759699824,
+        "commit": 1458877.3531287862,
+        "snapshot": 1458619.3157910046
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 126
+      },
+      "cpu_usage": 401.49442,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 9,
+        "nanos": 151506263
+      },
+      "tx_per_sec": {
+        "compute": 1467839.1099081833,
+        "commit": 1467665.7629698915,
+        "snapshot": 1467730.519010058
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 126
+      },
+      "cpu_usage": 402.99252,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 10,
+        "nanos": 155286023
+      },
+      "tx_per_sec": {
+        "compute": 1407615.1426004667,
+        "commit": 1407460.7259741277,
+        "snapshot": 1407653.9958161262
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 126
+      },
+      "cpu_usage": 400.49814,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 11,
+        "nanos": 159117630
+      },
+      "tx_per_sec": {
+        "compute": 1433909.5676960242,
+        "commit": 1433909.5676960242,
+        "snapshot": 1433929.4913667084
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 125
+      },
+      "cpu_usage": 401.49442,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 12,
+        "nanos": 162822861
+      },
+      "tx_per_sec": {
+        "compute": 1456875.0631467004,
+        "commit": 1456875.0631467004,
+        "snapshot": 1456752.5171137003
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 124
+      },
+      "cpu_usage": 400.49814,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 13,
+        "nanos": 166956046
+      },
+      "tx_per_sec": {
+        "compute": 1465432.0930827432,
+        "commit": 1465432.0930827432,
+        "snapshot": 1465572.5127974297
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 124
+      },
+      "cpu_usage": 402.49066,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 14,
+        "nanos": 170902952
+      },
+      "tx_per_sec": {
+        "compute": 1456183.4965597466,
+        "commit": 1456184.4926289816,
+        "snapshot": 1456136.681305707
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 125
+      },
+      "cpu_usage": 400.0,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 15,
+        "nanos": 174749331
+      },
+      "tx_per_sec": {
+        "compute": 1405481.6314893044,
+        "commit": 1405665.922720158,
+        "snapshot": 1405479.6391516735
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 125
+      },
+      "cpu_usage": 400.99503,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 16,
+        "nanos": 178503940
+      },
+      "tx_per_sec": {
+        "compute": 1455347.3219856755,
+        "commit": 1455441.9666697506,
+        "snapshot": 1455392.1536781322
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 125
+      },
+      "cpu_usage": 401.995,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 17,
+        "nanos": 182328979
+      },
+      "tx_per_sec": {
+        "compute": 1373333.237738896,
+        "commit": 1373053.3082171003,
+        "snapshot": 1373288.4091677899
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 125
+      },
+      "cpu_usage": 402.49066,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 18,
+        "nanos": 186261616
+      },
+      "tx_per_sec": {
+        "compute": 1356927.3973962069,
+        "commit": 1356928.3934809493,
+        "snapshot": 1356908.4717860995
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 125
+      },
+      "cpu_usage": 401.49442,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 19,
+        "nanos": 190055926
+      },
+      "tx_per_sec": {
+        "compute": 1422741.743830275,
+        "commit": 1422740.7476094984,
+        "snapshot": 1422799.5246353243
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 125
+      },
+      "cpu_usage": 399.00497,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 20,
+        "nanos": 193714066
+      },
+      "tx_per_sec": {
+        "compute": 1451118.2158794135,
+        "commit": 1451162.0555262603,
+        "snapshot": 1450987.6932944828
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 125
+      },
+      "cpu_usage": 402.49066,
+      "memory_usage": 55455744
+    },
+    {
+      "timestamp": {
+        "secs": 21,
+        "nanos": 197004830
+      },
+      "tx_per_sec": {
+        "compute": 1308849.2733101945,
+        "commit": 1309486.1780820189,
+        "snapshot": 1309709.4436045364
+      },
+      "mean_latency": {
+        "secs": 0,
+        "nanos": 125
+      },
+      "cpu_usage": 393.5243,
+      "memory_usage": 55455744
+    }
+  ],
+  "latencies": {
+    "count": 30002,
+    "min": 30,
+    "max": 10783,
+    "mean": 125.52229851343245,
+    "p50": 130,
+    "p90": 200,
+    "p99": 300,
+    "p999": 420,
+    "p9999": 8171,
+    "seq_id": 30002000
+  },
+  "tx_per_sec": {
+    "compute": 1415414.0007238174,
+    "commit": 1415414.0007238174,
+    "snapshot": 1415414.0007238174
+  },
+  "cpu_usage": 1.992528,
+  "memory_usage": 55455744,
+  "latency_history": [
+    {
+      "secs": 0,
+      "nanos": 120
+    },
+    {
+      "secs": 0,
+      "nanos": 123
+    },
+    {
+      "secs": 0,
+      "nanos": 125
+    },
+    {
+      "secs": 0,
+      "nanos": 125
+    },
+    {
+      "secs": 0,
+      "nanos": 128
+    },
+    {
+      "secs": 0,
+      "nanos": 143
+    },
+    {
+      "secs": 0,
+      "nanos": 123
+    },
+    {
+      "secs": 0,
+      "nanos": 126
+    },
+    {
+      "secs": 0,
+      "nanos": 119
+    },
+    {
+      "secs": 0,
+      "nanos": 123
+    },
+    {
+      "secs": 0,
+      "nanos": 117
+    },
+    {
+      "secs": 0,
+      "nanos": 120
+    },
+    {
+      "secs": 0,
+      "nanos": 120
+    },
+    {
+      "secs": 0,
+      "nanos": 133
+    },
+    {
+      "secs": 0,
+      "nanos": 135
+    },
+    {
+      "secs": 0,
+      "nanos": 121
+    },
+    {
+      "secs": 0,
+      "nanos": 122
+    },
+    {
+      "secs": 0,
+      "nanos": 125
+    },
+    {
+      "secs": 0,
+      "nanos": 125
+    },
+    {
+      "secs": 0,
+      "nanos": 122
+    },
+    {
+      "secs": 0,
+      "nanos": 130
+    },
+    {
+      "secs": 0,
+      "nanos": 125
+    },
+    {
+      "secs": 0,
+      "nanos": 0
+    },
+    {
+      "secs": 0,
+      "nanos": 0
+    },
+    {
+      "secs": 0,
+      "nanos": 0
+    },
+    {
+      "secs": 0,
+      "nanos": 0
+    },
+    {
+      "secs": 0,
+      "nanos": 0
+    },
+    {
+      "secs": 0,
+      "nanos": 0
+    },
+    {
+      "secs": 0,
+      "nanos": 0
+    },
+    {
+      "secs": 0,
+      "nanos": 0
+    },
+    {
+      "secs": 0,
+      "nanos": 0
+    }
+  ]
+}
