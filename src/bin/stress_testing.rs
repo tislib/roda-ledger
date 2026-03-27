@@ -51,7 +51,7 @@ fn main() {
         Box::new(MixedWorkloadScenario::new(Duration::from_mins(10), 100_000)),
         Box::new(HotAccountContentionScenario::new(
             Duration::from_mins(10),
-            100_000,
+            100_000_000,
         )),
         Box::new(SnapshotImpactScenario::new(
             Duration::from_mins(10),
