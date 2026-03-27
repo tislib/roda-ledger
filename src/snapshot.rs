@@ -312,7 +312,7 @@ impl SnapshotRunner {
                         };
                         self.local_cache.insert(e.account_id, new_balance);
                         self.current_balances_writer.update(e.account_id, new_balance);
-                        self.snapshot_balances_writer.update(e.account_id, new_balance);
+                        // self.snapshot_balances_writer.update(e.account_id, new_balance);
 
                         if self.pending_entries > 0 {
                             self.pending_entries -= 1;
@@ -345,7 +345,7 @@ impl SnapshotRunner {
                 self.checkpoint.store(Arc::new(new_checkpoint));
                 self.checkpoint_requested.store(false, Ordering::Relaxed);
                 self.current_balances_writer.refresh();
-                self.snapshot_balances_writer.refresh();
+                // self.snapshot_balances_writer.refresh();
             }
 
             if processed_count == 0 {

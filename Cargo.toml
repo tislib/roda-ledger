@@ -26,10 +26,6 @@ criterion = { version = "0.5", features = ["async_tokio"] }
 rand = "0.8"
 
 [[bench]]
-name = "wallet_deposit_bench"
-harness = false
-
-[[bench]]
 name = "wallet_bench"
 harness = false
 
