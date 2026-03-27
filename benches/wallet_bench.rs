@@ -5,7 +5,7 @@ use std::time::Duration;
 fn wallet_bench(c: &mut Criterion) {
     let mut group = c.benchmark_group("wallet");
     group.throughput(Throughput::Elements(1));
-    group.measurement_time(Duration::from_secs(10));
+    group.measurement_time(Duration::from_secs(60));
     let mut i = 0;
 
     group.bench_function("deposit", |b| {
@@ -24,7 +24,7 @@ fn wallet_bench(c: &mut Criterion) {
         wallet.destroy();
     });
 
-    group.bench_function("transfer", |b| {
+    for account_count in [1000, 1_000_000, 10_000_000, 50_000_000] {
         let mut wallet = Wallet::new_with_config(WalletConfig {
             in_memory: false,
             capacity: 1024,
@@ -33,18 +33,22 @@ fn wallet_bench(c: &mut Criterion) {
         wallet.start();
 
         // Pre-fill some balances
-        for i in 0..1000 {
+        for i in 0..account_count {
             wallet.deposit(i, 10000);
         }
-        wallet.wait_pending_operations();
 
-        b.iter(|| {
-            i += 1;
-            wallet.transfer(i % 1000, (i + 1) % 1000, 10);
+        group.bench_function(format!("transfer_{}", account_count), |b| {
+            wallet.wait_pending_operations();
+
+            b.iter(|| {
+                i += 1;
+                let from_account = i % account_count;
+                let to_account = (i + account_count / 2) % account_count;
+                wallet.transfer(from_account, to_account, 10);
+            });
         });
-
         wallet.destroy();
-    });
+    }
 
     group.finish();
 }
