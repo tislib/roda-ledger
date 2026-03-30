@@ -62,3 +62,7 @@ required-features = ["grpc"]
 name = "roda-ledger"
 path = "src/bin/server.rs"
 required-features = ["grpc"]
+
+[[bin]]
+name = "power-tune"
+path = "src/bin/power_tune.rs"

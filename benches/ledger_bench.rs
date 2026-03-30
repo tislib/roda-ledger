@@ -1,5 +1,5 @@
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use roda_ledger::ledger::{Ledger, LedgerConfig, PipelineMode};
+use roda_ledger::ledger::{Ledger, LedgerConfig};
 use roda_ledger::transaction::{CompositeOperation, CompositeOperationFlags, Operation, Step};
 use smallvec::smallvec;
 use std::time::Duration;

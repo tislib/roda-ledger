@@ -7,34 +7,45 @@ pub enum PipelineMode {
     #[default]
     Balanced,
     LowCpu,
+    Custom {
+        spin_until: u64,
+        yield_until: u64,
+    },
 }
 
-struct Thresholds {
-    spin_until: u64,
-    yield_until: u64,
+pub struct Thresholds {
+    pub spin_until: u64,
+    pub yield_until: u64,
 }
 
 impl PipelineMode {
-    fn thresholds(&self) -> Thresholds {
+    pub fn thresholds(&self) -> Thresholds {
         match self {
             PipelineMode::LowLatency => Thresholds {
                 spin_until: u64::MAX,
                 yield_until: u64::MAX,
             },
             PipelineMode::Balanced => Thresholds {
-                spin_until: 0,
-                yield_until: 10_000,
+                spin_until: 32,
+                yield_until: 16384,
             },
             PipelineMode::LowCpu => Thresholds {
                 spin_until: 0,
                 yield_until: 100,
+            },
+            PipelineMode::Custom {
+                spin_until,
+                yield_until,
+            } => Thresholds {
+                spin_until: *spin_until,
+                yield_until: *yield_until,
             },
         }
     }
 
     #[inline(always)]
     pub fn wait_strategy(&self, retry_count: u64) {
-        if *self == PipelineMode::LowLatency {
+        if matches!(self, PipelineMode::LowLatency) {
             return;
         }
 

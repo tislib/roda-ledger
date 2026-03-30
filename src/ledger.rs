@@ -29,7 +29,7 @@ impl Default for LedgerConfig {
     fn default() -> Self {
         Self {
             max_accounts: 1_000_000,
-            queue_size: 1024,
+            queue_size: 2048,
             location: None,
             in_memory: false,
             temporary: false,

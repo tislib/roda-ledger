@@ -7,7 +7,7 @@ use roda_ledger::grpc::proto::ledger_client::LedgerClient;
 #[cfg(feature = "grpc")]
 use roda_ledger::grpc::proto::{Deposit, SubmitBatchRequest, SubmitOperationRequest};
 #[cfg(feature = "grpc")]
-use roda_ledger::ledger::{Ledger, LedgerConfig, PipelineMode};
+use roda_ledger::ledger::{Ledger, LedgerConfig};
 #[cfg(feature = "grpc")]
 use std::net::SocketAddr;
 #[cfg(feature = "grpc")]
