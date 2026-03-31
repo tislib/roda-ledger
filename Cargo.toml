@@ -24,6 +24,7 @@ smallvec = { version = "1.13", features = ["serde"] }
 bitflags = { version = "2.8", features = ["serde"] }
 tonic = { version = "0.12", features = ["transport"], optional = true }
 spdlog-rs = "0.5.3"
+crc32c = "0.6"
 tonic-reflection = { version = "0.12", optional = true }
 prost = { version = "0.13", optional = true }
 

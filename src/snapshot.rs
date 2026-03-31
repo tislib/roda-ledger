@@ -191,6 +191,7 @@ impl Snapshot {
                     self.pending_entries.store(current - 1, Ordering::Relaxed);
                 }
             }
+            WalEntry::SegmentHeader(_) | WalEntry::SegmentSealed(_) => {}
         }
         if self.pending_entries.load(Ordering::Relaxed) == 0 {
             self.last_processed_transaction_id
@@ -315,6 +316,7 @@ impl SnapshotRunner {
                             self.pending_entries -= 1;
                         }
                     }
+                    WalEntry::SegmentHeader(_) | WalEntry::SegmentSealed(_) => {}
                 }
                 if self.pending_entries == 0 {
                     self.last_processed_transaction_id

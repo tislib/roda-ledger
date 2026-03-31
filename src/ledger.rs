@@ -21,6 +21,7 @@ pub struct LedgerConfig {
     pub in_memory: bool,
     pub temporary: bool, // data will be deleted after the ledger is dropped
     pub snapshot_interval: std::time::Duration,
+    pub wal_segment_size_mb: u64,
     pub pipeline_mode: PipelineMode,
     pub log_level: Level,
 }
@@ -34,6 +35,7 @@ impl Default for LedgerConfig {
             in_memory: false,
             temporary: false,
             snapshot_interval: Duration::from_secs(600),
+            wal_segment_size_mb: 64,
             pipeline_mode: PipelineMode::Balanced,
             log_level: Level::Info,
         }
@@ -103,6 +105,7 @@ impl Ledger {
                 config.in_memory,
                 running.clone(),
                 config.pipeline_mode,
+                config.wal_segment_size_mb,
             ),
             snapshot: Snapshot::new(
                 wal_snapshot_queue,

@@ -82,6 +82,7 @@ impl Transactor {
                     self.pending_entries -= 1;
                 }
             }
+            WalEntry::SegmentHeader(_) | WalEntry::SegmentSealed(_) => {}
         }
         if self.pending_entries == 0 {
             self.last_processed_transaction_id

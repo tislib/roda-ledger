@@ -1,10 +1,15 @@
 use bytemuck::{Pod, Zeroable};
 
+pub const WAL_MAGIC: u32 = 0x524F4441; // "RODA"
+pub const WAL_VERSION: u8 = 1;
+
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WalEntryKind {
     TxMetadata = 0,
     TxEntry = 1,
+    SegmentHeader = 2,
+    SegmentSealed = 3,
 }
 
 #[repr(u8)]
@@ -56,6 +61,32 @@ pub struct TxMetadata {
     pub _pad: [u8; 6],           // 6 — total: 32 bytes
 }
 
+/// First record in every WAL segment. 32 bytes.
+/// Fields reordered vs ADR pseudocode to avoid implicit #[repr(C)] alignment padding,
+/// which bytemuck::Pod requires to be absent.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq, Eq)]
+pub struct SegmentHeader {
+    pub magic: u32,          // 4 @ 0  — WAL_MAGIC
+    pub segment_id: u32,     // 4 @ 4  — monotonic, matches filename suffix
+    pub first_tx_id: u64,    // 8 @ 8  — first tx in this segment
+    pub version: u8,         // 1 @ 16 — WAL_VERSION
+    pub _pad: [u8; 15],      // 15 @ 17 — total: 32 bytes
+}
+
+/// Last record before a segment is sealed. 32 bytes.
+/// Explicit _pad0 absorbs the u32→u64 alignment gap so bytemuck::Pod compiles.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq, Eq)]
+pub struct SegmentSealed {
+    pub segment_id: u32,     // 4 @ 0  — matches SegmentHeader.segment_id
+    pub _pad0: [u8; 4],      // 4 @ 4  — alignment gap before u64
+    pub last_tx_id: u64,     // 8 @ 8  — last committed tx
+    pub record_count: u64,   // 8 @ 16 — total records (including header + sealed)
+    pub file_crc32c: u32,    // 4 @ 24 — CRC32C of all bytes before this record
+    pub _pad: [u8; 4],       // 4 @ 28 — total: 32 bytes
+}
+
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq, Eq)]
 pub struct TxEntry {
@@ -70,6 +101,8 @@ pub struct TxEntry {
 pub enum WalEntry {
     Metadata(TxMetadata),
     Entry(TxEntry),
+    SegmentHeader(SegmentHeader),
+    SegmentSealed(SegmentSealed),
 }
 
 impl WalEntry {
@@ -77,6 +110,8 @@ impl WalEntry {
         match self {
             WalEntry::Metadata(_) => WalEntryKind::TxMetadata,
             WalEntry::Entry(_) => WalEntryKind::TxEntry,
+            WalEntry::SegmentHeader(_) => WalEntryKind::SegmentHeader,
+            WalEntry::SegmentSealed(_) => WalEntryKind::SegmentSealed,
         }
     }
 
@@ -84,6 +119,8 @@ impl WalEntry {
         match self {
             WalEntry::Metadata(m) => m.tx_id,
             WalEntry::Entry(e) => e.tx_id,
+            WalEntry::SegmentHeader(_) => 0,
+            WalEntry::SegmentSealed(_) => 0,
         }
     }
 }
@@ -103,6 +140,8 @@ mod tests {
     fn test_sizes() {
         assert_eq!(size_of::<TxMetadata>(), 32);
         assert_eq!(size_of::<TxEntry>(), 32);
+        assert_eq!(size_of::<SegmentHeader>(), 32);
+        assert_eq!(size_of::<SegmentSealed>(), 32);
     }
 
     #[test]
