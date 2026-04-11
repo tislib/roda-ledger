@@ -77,5 +77,53 @@ pub fn read_wal_data(bin_path: &Path) -> Result<Vec<u8>, std::io::Error> {
             format!("WAL segment file {:?} is empty", bin_path.display()),
         ));
     }
-    Ok(bin_data)
+
+    // Decompress lz4-compressed blocks: [u32 LE block_len][lz4 compressed data]...
+    let mut decompressed = Vec::new();
+    let mut offset = 0;
+    while offset < bin_data.len() {
+        if offset + 4 > bin_data.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "WAL segment {:?}: truncated block header at offset {}",
+                    bin_path.display(),
+                    offset
+                ),
+            ));
+        }
+        let block_len =
+            u32::from_le_bytes(bin_data[offset..offset + 4].try_into().unwrap()) as usize;
+        offset += 4;
+
+        if offset + block_len > bin_data.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "WAL segment {:?}: truncated block at offset {} (need {} bytes, have {})",
+                    bin_path.display(),
+                    offset,
+                    block_len,
+                    bin_data.len() - offset
+                ),
+            ));
+        }
+
+        let block = lz4_flex::decompress_size_prepended(&bin_data[offset..offset + block_len])
+            .map_err(|e| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "WAL segment {:?}: LZ4 decompression failed at offset {}: {}",
+                        bin_path.display(),
+                        offset,
+                        e
+                    ),
+                )
+            })?;
+        decompressed.extend_from_slice(&block);
+        offset += block_len;
+    }
+
+    Ok(decompressed)
 }

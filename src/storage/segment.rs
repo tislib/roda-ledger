@@ -5,6 +5,7 @@ use crate::storage::layout::{
 use crate::storage::syncer::Syncer;
 use crate::storage::wal_reader::{read_wal_data, verify_wal_data};
 use crate::storage::wal_serializer::{parse_wal_record, serialize_wal_records};
+use lz4_flex;
 use spdlog::warn;
 use std::fs::{File, OpenOptions};
 use std::io::{Error, Write};
@@ -205,8 +206,14 @@ impl Segment {
 
         let mut file = self.wal_file.as_ref().unwrap();
 
+        let compressed = lz4_flex::compress_prepend_size(&self.wal_buffer);
+        let block_len = (compressed.len() as u32).to_le_bytes();
+
         loop {
-            if let Err(e) = file.write_all(&self.wal_buffer) {
+            if let Err(e) = file
+                .write_all(&block_len)
+                .and_then(|_| file.write_all(&compressed))
+            {
                 warn!("Failed to write to WAL: {}", e);
                 sleep(Duration::from_secs(1));
                 continue;
@@ -214,7 +221,7 @@ impl Segment {
             break;
         }
 
-        self.wal_position += self.wal_buffer.len();
+        self.wal_position += 4 + compressed.len();
         self.wal_buffer.clear();
     }
 
