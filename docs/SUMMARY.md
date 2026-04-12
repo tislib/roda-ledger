@@ -9,6 +9,7 @@
 - [Architecture](03-architecture.md)
 - [Internals](04-internals.md)
 - [Load Testing](load.md)
+- [Pattern: staged-guarantees](staged-guarantees.md)
 
 ---
 
