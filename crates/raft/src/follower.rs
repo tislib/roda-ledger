@@ -9,7 +9,7 @@
 //! `pending_leader_commit` holds the most recent `leader_commit`
 //! observed by `validate_append_entries_request` whose entries the
 //! cluster driver is still durably persisting. It is consumed inside
-//! `RaftNode::advance(write, commit)` once the cluster reports
+//! `RaftNode::advance_commit_index` once the cluster reports
 //! durability — clamped to the freshly-updated `local_commit_index`
 //! and propagated into `cluster_commit_index` (Raft §5.3 follower
 //! commit rule). Cleared along with the rest of the FollowerState on
@@ -26,12 +26,13 @@ pub struct FollowerState {
     pub leader_id: Option<NodeId>,
     /// `leader_commit` carried by the most recent
     /// `validate_append_entries_request` whose entries the cluster is
-    /// still durably persisting. Drained inside `RaftNode::advance`
-    /// after `local_commit_index` updates, where it is clamped to the
-    /// new `local_commit_index` and propagated into
-    /// `cluster_commit_index` (Raft §5.3 follower commit rule).
-    /// Last-writer-wins on overwrite — a second validate before the
-    /// first's durability ack supersedes the earlier value.
+    /// still durably persisting. Drained inside
+    /// `RaftNode::advance_commit_index` after `local_commit_index`
+    /// updates, where it is clamped to the new `local_commit_index`
+    /// and propagated into `cluster_commit_index` (Raft §5.3 follower
+    /// commit rule). Last-writer-wins on overwrite — a second
+    /// validate before the first's durability ack supersedes the
+    /// earlier value.
     pub pending_leader_commit: Option<TxId>,
 }
 

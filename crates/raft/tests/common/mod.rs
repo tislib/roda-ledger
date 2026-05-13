@@ -335,14 +335,9 @@ impl Sim {
             }
             let p = b.saved_persistence.take().expect("not crashed");
             let mut n = RaftNode::new(id, self.peer_list.clone(), p, self.cfg, b.seed);
-            // Hydrate both watermarks from the durable WAL extent
-            // before the first tick. The harness pretends the ledger
-            // tracks raft-log durability synchronously, so write and
-            // commit collapse at restore time. (ADR-0017 §"Required
-            // Invariants" notes the implicit recovery invariant
-            // `ledger.last_commit_id <= raft_wal.last_tx_id`.)
+            // Hydrate the commit watermark from the durable WAL
+            // extent before the first tick.
             if last_tx > 0 {
-                n.advance_write_index(last_tx);
                 n.advance_commit_index(last_tx);
             }
             b.node = Some(n);
@@ -393,10 +388,9 @@ impl Sim {
     }
 
     /// Inject a "client write" on `leader_id`: simulates the leader's
-    /// ledger appending the next tx_id, notifying raft via the
-    /// `advance(write, commit)` direct method, and refreshing
-    /// replication / wakeups. Skips silently if the named node is not
-    /// (or no longer) a leader.
+    /// ledger appending the next tx_id, notifying raft via
+    /// `advance_commit_index`, and refreshing replication / wakeups.
+    /// Skips silently if the named node is not (or no longer) a leader.
     pub fn client_write(&mut self, leader_id: NodeId, count: usize) {
         let term = self.current_term_of(leader_id);
         if !self.role_of(leader_id).is_leader() {
@@ -410,10 +404,6 @@ impl Sim {
             for i in 0..count {
                 let tx = start + 1 + i as u64;
                 b.entries.push(MirrorEntry::new(tx, term));
-                // Single direct call advances both watermarks. Write
-                // bounds the AE replication window, commit feeds the
-                // leader's quorum self-slot.
-                node.advance_write_index(tx);
                 node.advance_commit_index(tx);
             }
         }
@@ -737,10 +727,8 @@ impl Sim {
                     }
                     let last_tx = range.last_tx_id().unwrap();
                     // Synchronous-apply harness model: ledger applies
-                    // AE entries the moment they're durable, so write
-                    // and commit watermarks move together.
+                    // AE entries the moment they're durable.
                     if let Some(node) = self.nodes.get_mut(&target).and_then(|b| b.node.as_mut()) {
-                        node.advance_write_index(last_tx);
                         node.advance_commit_index(last_tx);
                     }
                 }
@@ -751,32 +739,28 @@ impl Sim {
         // Re-poll wakeup, drive replication, observe transitions.
         self.observe_after_event(target, now);
 
-        // Synthesize the reply from getters (ADR-0017 §"AE reply:
-        // write vs commit watermark" — the reply ships
-        // `last_commit_id` / `last_write_id` separately) and ship
-        // it back through the simulated network, subject to the
-        // drop / duplicate model. Translates the (success,
-        // reject_reason) pair into the `AppendResult` enum the
-        // leader's `Replication::append_result` expects.
+        // Synthesize the reply from getters and ship it back
+        // through the simulated network, subject to the drop /
+        // duplicate model. Translates the (success, reject_reason)
+        // pair into the `AppendResult` enum the leader's
+        // `Replication::append_result` expects.
         if self.is_dropped(target, from) || self.rolled_drop() {
             return;
         }
-        let (reply_term, last_commit_id, last_write_id) =
+        let (reply_term, last_commit_id) =
             match self.nodes.get(&target).and_then(|b| b.node.as_ref()) {
-                Some(n) => (n.current_term(), n.commit_index(), n.write_index()),
+                Some(n) => (n.current_term(), n.commit_index()),
                 None => return,
             };
         let result = if success {
             AppendResult::Success {
                 term: reply_term,
-                last_write_id,
                 last_commit_id,
             }
         } else {
             AppendResult::Reject {
                 term: reply_term,
                 reason: reject_reason.unwrap_or(RejectReason::LogMismatch),
-                last_write_id,
                 last_commit_id,
                 conflict_term,
                 conflict_index,

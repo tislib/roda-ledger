@@ -24,12 +24,11 @@
 //!   on graceful shutdown / simulator crash.
 //! - `quorum: Quorum` — per-peer match-index tracker. Active under
 //!   the leader.
-//! - `local_write_index` / `local_commit_index` /
-//!   `cluster_commit_index` — read API surface; the first two are
-//!   advanced by the driver-side `advance(write, commit)` method,
-//!   the third is updated in-place when a quorum advances or
-//!   `leader_commit` propagates (drivers poll the getter — there
-//!   is no dedicated action).
+//! - `local_commit_index` / `cluster_commit_index` — read API
+//!   surface; the first is advanced by the driver-side
+//!   `advance_commit_index` method, the second is updated in-place
+//!   when a quorum advances or `leader_commit` propagates (drivers
+//!   poll the getter — there is no dedicated action).
 //! - `election_timer: ElectionTimer` — armed only when a non-leader
 //!   role needs one.
 
@@ -108,9 +107,9 @@ impl RaftConfig {
 /// See ADR-0017 §"Driver call pattern".
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AppendEntriesDecision {
-    /// Reply false. The driver reads `term`, `last_commit_id`, and
-    /// `last_write_id` from `current_term()` / `commit_index()` /
-    /// `write_index()` for the wire response.
+    /// Reply false. The driver reads `term` and `last_commit_id`
+    /// from `current_term()` / `commit_index()` for the wire
+    /// response.
     ///
     /// `truncate_after` is `Some(t)` only when §5.3 prev_log_term
     /// mismatched **and** the local log covered `prev_log_tx_id` —
@@ -174,22 +173,18 @@ pub struct RaftNode<P: Persistence> {
     pub(crate) quorum: Quorum,
     pub(crate) self_slot: usize,
 
-    /// Highest tx_id durably written to this node's raft log.
-    /// Advanced by the driver via `advance(write, commit)`. Bounds
-    /// the AE replication window in `leader_send_to`, gates §5.4.1's
-    /// up-to-date check, and feeds the §5.3 prev_log coverage check.
-    /// Survives role transitions. Invariant:
-    /// `local_write_index >= local_commit_index >= 0`.
-    pub(crate) local_write_index: TxId,
     /// Highest tx_id durably committed to this node's ledger.
-    /// Advanced by the driver via `advance(write, commit)`. Feeds
-    /// the leader's quorum self-slot (entries committed locally
-    /// count toward cluster_commit). Read by `commit_index()`.
+    /// Advanced by the driver via `advance_commit_index`. Acts as
+    /// the single durability watermark: bounds the AE replication
+    /// window, gates §5.4.1's up-to-date check, feeds the §5.3
+    /// prev_log coverage check, and feeds the leader's quorum
+    /// self-slot. Survives role transitions. Read by
+    /// `commit_index()`.
     pub(crate) local_commit_index: TxId,
     pub(crate) cluster_commit_index: TxId,
 
     /// First `tx_id` of the leader's current term — set on
-    /// `become_leader_after_win` to `local_write_index + 1`
+    /// `become_leader_after_win` to `local_commit_index + 1`
     /// (matching the `start_tx_id` passed to `commit_term`). Cleared
     /// on step-down so a stale value doesn't leak into a follower's
     /// `leader_commit` clamping.
@@ -214,9 +209,9 @@ impl<P: Persistence> RaftNode<P> {
     /// disk (term log + vote log) before calling `new`. The library
     /// reads through the trait — no separate "rehydrate" event.
     ///
-    /// `local_write_index` and `local_commit_index` start at 0; the
-    /// driver feeds `node.advance(write, commit)` for any entries
-    /// already on disk before exposing the node to RPCs.
+    /// `local_commit_index` starts at 0; the driver feeds
+    /// `node.advance_commit_index(commit)` for any entries already
+    /// on disk before exposing the node to RPCs.
     ///
     /// Starting role is always `Initializing`. ADR-0017 §"No
     /// boot-time term bumping": the library does not increment term
@@ -250,7 +245,6 @@ impl<P: Persistence> RaftNode<P> {
             persistence,
             quorum,
             self_slot,
-            local_write_index: 0,
             local_commit_index: 0,
             cluster_commit_index: 0,
             current_term_first_tx: 0,
@@ -289,14 +283,6 @@ impl<P: Persistence> RaftNode<P> {
         self.local_commit_index
     }
 
-    /// Highest tx_id durably written to this node's raft log. See the
-    /// field doc on `local_write_index`. After step 2 of the split
-    /// refactor this becomes the §5.4.1 / §5.3 reference and the
-    /// replication-window upper bound.
-    pub fn write_index(&self) -> TxId {
-        self.local_write_index
-    }
-
     pub fn cluster_commit_index(&self) -> TxId {
         self.cluster_commit_index
     }
@@ -326,44 +312,25 @@ impl<P: Persistence> RaftNode<P> {
     // ─── advance() ───────────────────────────────────────────────────────
 
     /// Driver-side update of the local watermarks. The driver calls
-    /// this whenever it observes a change in raft-log durability
-    /// (`local_write_index`) or ledger-apply (`local_commit_index`).
-    /// On the leader, advancing `local_commit_index` feeds the
-    /// quorum self-slot and may advance `cluster_commit_index`
-    /// in-place — there is no dedicated `Action` for that signal;
-    /// the driver polls `cluster_commit_index()` after each call
-    /// (ADR-0017 §"Driver call pattern").
+    /// this whenever it observes a change in ledger-apply
+    /// (`local_commit_index`). On the leader, advancing
+    /// `local_commit_index` feeds the quorum self-slot and may
+    /// advance `cluster_commit_index` in-place — there is no
+    /// dedicated `Action` for that signal; the driver polls
+    /// `cluster_commit_index()` after each call (ADR-0017 §"Driver
+    /// call pattern").
     ///
-    /// On a follower, `advance` also drains any deferred
-    /// `leader_commit` recorded by the most recent
+    /// On a follower, `advance_commit_index` also drains any
+    /// deferred `leader_commit` recorded by the most recent
     /// `validate_append_entries_request` into `cluster_commit_index`
     /// (clamped to the freshly-updated `local_commit_index`,
     /// satisfying Raft §5.3's follower commit rule).
     ///
     /// Returns `()` and emits no driver-visible signal. The driver
-    /// re-polls `Election::tick` after each `advance` if a fresh
-    /// wakeup deadline is needed (heartbeats, election timer
-    /// re-arming). After a fatal failure the call is a no-op,
-    /// mirroring the rest of the public surface.
-    ///
-    /// Invariant: `local_commit_index <= local_write_index`. Debug
-    /// builds panic on violation; release builds clamp the commit
-    /// argument down to the write argument (same posture as the
-    /// AE-reply guard).
-    pub fn advance_write_index(&mut self, local_write_index: TxId) {
-        // Monotonic: skip stale inputs. Only assert on real updates —
-        // an in-order call below current write_index is a no-op even if
-        // the caller's snapshot of (compute, commit) is briefly skewed.
-        if local_write_index > self.local_write_index {
-            debug_assert!(
-                self.local_commit_index <= local_write_index,
-                "advance: commit_index={} > write_index={}",
-                self.local_commit_index,
-                local_write_index
-            );
-            self.local_write_index = local_write_index;
-        }
-    }
+    /// re-polls `Election::tick` after each call if a fresh wakeup
+    /// deadline is needed (heartbeats, election timer re-arming).
+    /// After a fatal failure the call is a no-op, mirroring the
+    /// rest of the public surface.
     pub fn advance_commit_index(&mut self, local_commit_index: TxId) {
         let new_commit = local_commit_index;
 
@@ -481,7 +448,7 @@ impl<P: Persistence> RaftNode<P> {
         let current_term = self.current_term();
         let leader_commit = self.cluster_commit_index;
         let max_entries = self.cfg.max_entries_per_append;
-        let last_written = self.local_write_index;
+        let last_written = self.local_commit_index;
         let next_index = progress.next_index;
 
         let prev_log_tx_id = next_index.saturating_sub(1);
@@ -564,7 +531,6 @@ impl<P: Persistence> RaftNode<P> {
         match result {
             AppendResult::Success {
                 term,
-                last_write_id,
                 last_commit_id,
             } => {
                 self.on_append_entries_reply(
@@ -573,7 +539,6 @@ impl<P: Persistence> RaftNode<P> {
                     term,
                     true,
                     last_commit_id,
-                    last_write_id,
                     None,
                     0,
                     0,
@@ -582,7 +547,6 @@ impl<P: Persistence> RaftNode<P> {
             AppendResult::Reject {
                 term,
                 reason,
-                last_write_id,
                 last_commit_id,
                 conflict_term,
                 conflict_index,
@@ -593,7 +557,6 @@ impl<P: Persistence> RaftNode<P> {
                     term,
                     false,
                     last_commit_id,
-                    last_write_id,
                     Some(reason),
                     conflict_term,
                     conflict_index,
@@ -603,17 +566,14 @@ impl<P: Persistence> RaftNode<P> {
                 // Synthesise a peer-less reply at the leader's own
                 // term: the reply handler clears `in_flight` and
                 // leaves `next_index` / `match_index` unchanged on
-                // `RejectReason::RpcTimeout`. The watermark args
-                // are unused on this path but must satisfy
-                // `last_write_id >= last_commit_id` per the §"AE
-                // reply" debug assert.
+                // `RejectReason::RpcTimeout`. The watermark arg is
+                // unused on this path.
                 let term = self.current_term();
                 self.on_append_entries_reply(
                     now,
                     peer_id,
                     term,
                     false,
-                    0,
                     0,
                     Some(RejectReason::RpcTimeout),
                     0,
@@ -650,8 +610,7 @@ impl<P: Persistence> RaftNode<P> {
     ///   cleared, `pending_leader_commit` cleared) on `term >=
     ///   current_term`.
     /// - On §5.3 prev_log_term mismatch, a synchronous
-    ///   `truncate_term_after` and a clamp of
-    ///   `local_write_index` / `local_commit_index` /
+    ///   `truncate_term_after` and a clamp of `local_commit_index` /
     ///   `cluster_commit_index` to the truncation point. The driver
     ///   must mirror the truncation in its entry log.
     /// - On a non-empty entries range, a `observe_term` if the term
@@ -696,13 +655,13 @@ impl<P: Persistence> RaftNode<P> {
         self.transition_to_follower(now, Some(from));
         self.election_timer.reset(now);
 
-        // §5.3 prev_log_term match. `local_write_index` is the §5.3
+        // §5.3 prev_log_term match. `local_commit_index` is the §5.3
         // reference — entries up to that watermark exist on disk and
         // can be checked against the leader's prev_log_term.
         if prev_log_tx_id != 0 {
             let our_term_record_at_prev = self.persistence.term_at_tx(prev_log_tx_id);
             let our_term_at_prev = our_term_record_at_prev.map(|r| r.term).unwrap_or(0);
-            let log_covers_prev = prev_log_tx_id <= self.local_write_index;
+            let log_covers_prev = prev_log_tx_id <= self.local_commit_index;
             if !log_covers_prev || our_term_at_prev != prev_log_term {
                 // Compute the §5.3 fast-backoff hint BEFORE we
                 // mutate the term log (the truncation below would
@@ -719,7 +678,7 @@ impl<P: Persistence> RaftNode<P> {
                 } else {
                     // Follower's log is shorter than prev_log_tx_id.
                     // Tell the leader to resume at one past our end.
-                    (0, self.local_write_index + 1)
+                    (0, self.local_commit_index + 1)
                 };
                 if log_covers_prev {
                     let after = prev_log_tx_id.saturating_sub(1);
@@ -730,17 +689,15 @@ impl<P: Persistence> RaftNode<P> {
                     // loudly in debug builds. Release-build clamp
                     // below is belt-and-suspenders.
                     //
-                    // Note: there is no symmetric `local_commit_index`
-                    // assertion. Under ADR-0016 §9 the follower's
-                    // `last_commit_id` (and therefore raft's
-                    // `local_commit_index`) tracks WAL-fsync'd state
-                    // that may be ahead of cluster_commit while a
-                    // divergent tail is still pending reseed. The
-                    // driver responds to `truncate_after` by tearing
-                    // down the Ledger and restarting it via
-                    // `start_with_recovery_until`, which is what
-                    // physically rolls `last_commit_id` back to the
-                    // truncation point.
+                    // Under ADR-0016 §9 the follower's `last_commit_id`
+                    // (and therefore raft's `local_commit_index`)
+                    // tracks WAL-fsync'd state that may be ahead of
+                    // cluster_commit while a divergent tail is still
+                    // pending reseed. The driver responds to
+                    // `truncate_after` by tearing down the Ledger and
+                    // restarting it via `start_with_recovery_until`,
+                    // which is what physically rolls `last_commit_id`
+                    // back to the truncation point.
                     debug_assert!(
                         after >= self.cluster_commit_index,
                         "truncation below cluster_commit_index: after={} cluster={}",
@@ -748,7 +705,6 @@ impl<P: Persistence> RaftNode<P> {
                         self.cluster_commit_index
                     );
                     self.persistence.truncate_term_after(after);
-                    self.local_write_index = after;
                     if self.local_commit_index > after {
                         self.local_commit_index = after;
                     }
@@ -777,8 +733,8 @@ impl<P: Persistence> RaftNode<P> {
                     .observe_term(entries.term, entries.start_tx_id);
             }
             // Defer `leader_commit` until the driver durably persists
-            // the entries and calls `advance(write, …)`. The §5.3
-            // follower commit rule (`min(leader_commit,
+            // the entries and calls `advance_commit_index(…)`. The
+            // §5.3 follower commit rule (`min(leader_commit,
             // last_new_entry_index)`) is enforced there, with
             // `last_new_entry_index <= local_commit_index` once the
             // ledger has applied them.
@@ -816,7 +772,6 @@ impl<P: Persistence> RaftNode<P> {
         term: Term,
         success: bool,
         last_commit_id: TxId,
-        last_write_id: TxId,
         reject_reason: Option<RejectReason>,
         conflict_term: Term,
         conflict_index: TxId,
@@ -831,24 +786,10 @@ impl<P: Persistence> RaftNode<P> {
             return;
         }
 
-        // The two reply watermarks drive different leader decisions
-        // (ADR-0017 §"AE reply: write vs commit watermark"):
-        //   `last_commit_id` — peer's durable end → match_index +
-        //                      quorum advance/regress.
-        //   `last_write_id`  — peer's accepted end → next_index
-        //                      (replication window).
-        // Invariant: `last_write_id >= last_commit_id`. A peer that
-        // violates it is treated as misbehaving: panic in debug,
-        // clamp in release. Same posture as the §5.4 truncation guard
-        // earlier in this file.
-        debug_assert!(
-            last_write_id >= last_commit_id,
-            "AE reply: last_commit_id={} > last_write_id={} from peer={}",
-            last_commit_id,
-            last_write_id,
-            from
-        );
-        let last_commit_id = last_commit_id.min(last_write_id);
+        // Peer's reply watermark — `last_commit_id` — drives both
+        // `match_index` (quorum advance/regress) and `next_index`
+        // (replication window). The single durability watermark
+        // collapses the old write/commit split.
 
         // `Ok(adv)` — peer acked, advance the quorum slot to `adv`
         // (the durable watermark).
@@ -860,7 +801,7 @@ impl<P: Persistence> RaftNode<P> {
         // For the `LogMismatch` branch we compute the new
         // `next_index` BEFORE re-borrowing `&mut self.state`, since
         // the fast-backoff helper needs `&self.persistence` and
-        // `self.local_write_index`. A `conflict_index == 0` hint is
+        // `self.local_commit_index`. A `conflict_index == 0` hint is
         // the "no hint" sentinel — leave `fast_next = None` so the
         // reply handler falls back to the §5.3 1-entry decrement.
         let fast_next = if !success
@@ -875,7 +816,7 @@ impl<P: Persistence> RaftNode<P> {
                 Self::fast_backoff_next_index(
                     &self.persistence,
                     cn,
-                    self.local_write_index,
+                    self.local_commit_index,
                     conflict_term,
                     conflict_index,
                 )
@@ -894,7 +835,7 @@ impl<P: Persistence> RaftNode<P> {
                     if last_commit_id > progress.match_index {
                         progress.match_index = last_commit_id;
                     }
-                    progress.next_index = last_write_id + 1;
+                    progress.next_index = last_commit_id + 1;
                     Ok(last_commit_id)
                 } else {
                     match reject_reason {
@@ -972,7 +913,7 @@ impl<P: Persistence> RaftNode<P> {
     fn fast_backoff_next_index(
         persistence: &P,
         current_next_index: TxId,
-        local_write_index: TxId,
+        local_commit_index: TxId,
         conflict_term: Term,
         conflict_index: TxId,
     ) -> TxId {
@@ -988,7 +929,7 @@ impl<P: Persistence> RaftNode<P> {
         let target = if conflict_term == 0 {
             conflict_index
         } else {
-            match Self::last_index_of_term(persistence, conflict_term, local_write_index) {
+            match Self::last_index_of_term(persistence, conflict_term, local_commit_index) {
                 Some(last) => last.saturating_add(1),
                 None => conflict_index,
             }
@@ -1213,12 +1154,10 @@ mod tests {
         let _ = node.election().tick(t0 + Duration::from_secs(60));
         let _ = node.election().start(t0 + Duration::from_secs(60));
         assert!(node.role().is_leader());
-        node.advance_write_index(7);
         node.advance_commit_index(7);
         // `advance` is silent; observe via getters per ADR-0017
         // §"Driver call pattern".
         assert_eq!(node.commit_index(), 7);
-        assert_eq!(node.write_index(), 7);
         assert_eq!(node.cluster_commit_index(), 7);
     }
 
@@ -1332,7 +1271,6 @@ mod tests {
     fn validate_heartbeat_advances_cluster_commit_immediately() {
         let mut node = fresh(1, vec![1, 2, 3]);
         // Pretend the local ledger has applied up to tx 4 already.
-        node.local_write_index = 4;
         node.local_commit_index = 4;
 
         let decision = node.validate_append_entries_request(
@@ -1356,11 +1294,11 @@ mod tests {
     #[test]
     fn validate_returns_reject_on_log_mismatch_with_truncate_after() {
         let mut node = fresh(1, vec![1, 2, 3]);
-        // Pretend we accepted entries 1..=5 at term 1 (durably written
-        // but not yet locally committed; truncation invariant forbids
-        // truncating below local_commit_index).
+        // Pretend we accepted entries 1..=5 at term 1 (durably
+        // committed; truncation invariant forbids truncating below
+        // cluster_commit_index).
         node.persistence.commit_term(1, 0);
-        node.local_write_index = 5;
+        node.local_commit_index = 5;
 
         let decision = node.validate_append_entries_request(
             Instant::now(),
@@ -1387,10 +1325,9 @@ mod tests {
     fn validate_clamps_watermarks_synchronously_on_log_mismatch() {
         let mut node = fresh(1, vec![1, 2, 3]);
         // Set up: persistence has term 1 covering all entries; we
-        // pretend the entry log is at tx 5 with cluster_commit at 2.
+        // pretend the local commit is at tx 5 with cluster_commit at 2.
         node.persistence.commit_term(1, 0);
-        node.local_write_index = 5;
-        node.local_commit_index = 2;
+        node.local_commit_index = 5;
         node.cluster_commit_index = 2;
 
         let decision = node.validate_append_entries_request(
@@ -1409,11 +1346,9 @@ mod tests {
                 ..
             }
         ));
-        // All three watermarks clamp to the truncation point or stay
-        // below it: write clamps to 4, commit/cluster_commit stay at 2
-        // because they were already <= 4.
-        assert_eq!(node.write_index(), 4);
-        assert_eq!(node.commit_index(), 2);
+        // The local commit watermark clamps to the truncation point;
+        // cluster_commit stays at 2 because it was already <= 4.
+        assert_eq!(node.commit_index(), 4);
         assert_eq!(node.cluster_commit_index(), 2);
     }
 
@@ -1453,7 +1388,6 @@ mod tests {
             3, // leader_commit covering all three entries
         );
         // Cluster fsyncs entries and the ledger applies them.
-        node.advance_write_index(3);
         node.advance_commit_index(3);
         // cluster_commit advances to min(leader_commit=3, local_commit=3) = 3.
         assert_eq!(node.cluster_commit_index(), 3);
@@ -1471,9 +1405,7 @@ mod tests {
             LogEntryRange::new(1, 3, 1),
             10, // leader_commit ahead of what the follower has
         );
-        // Cluster fsync covers the 3 entries but ledger has only
-        // applied 2 of them.
-        node.advance_write_index(3);
+        // Ledger applied only 2 of the 3 entries.
         node.advance_commit_index(2);
         // cluster_commit clamps to local_commit (2), not leader_commit (10).
         assert_eq!(node.cluster_commit_index(), 2);
@@ -1501,7 +1433,6 @@ mod tests {
 
         // Now drive the candidate back into a follower term — the new
         // FollowerState starts with no pending_leader_commit.
-        node.advance_write_index(3);
         node.advance_commit_index(3);
         // cluster_commit must NOT pick up the stale leader_commit=3
         // because pending_leader_commit was wiped on the transition.
@@ -1521,7 +1452,6 @@ mod tests {
             node.validate_append_entries_request(now, 2, 1, 0, 0, LogEntryRange::new(1, 5, 1), 5);
         // Cluster fsyncs durability up to 5 and the ledger applies up
         // to 5. Drain should use the second AE's leader_commit.
-        node.advance_write_index(5);
         node.advance_commit_index(5);
         assert_eq!(node.cluster_commit_index(), 5);
     }
@@ -1613,7 +1543,6 @@ mod tests {
         // Leader-side ledger writes entries 1..=3 at the current term
         // (set by the election win as `current_term_first_tx`'s
         // start_tx_id) and acks durability via `advance`.
-        node.advance_write_index(3);
         node.advance_commit_index(3);
 
         let req = node
@@ -1622,8 +1551,8 @@ mod tests {
             .unwrap()
             .get_append_range(leader_now)
             .expect("leader with durable entries should produce an AE");
-        // next_index started at local_write_index + 1 = 1 (peer's
-        // initial estimate), and the leader's local_write is now 3,
+        // next_index started at local_commit_index + 1 = 1 (peer's
+        // initial estimate), and the leader's local_commit is now 3,
         // so the range is [1..=3].
         assert_eq!(req.entries.start_tx_id, 1);
         assert_eq!(req.entries.count, 3);
@@ -1633,7 +1562,6 @@ mod tests {
     #[test]
     fn replication_append_result_success_advances_match_and_next_index() {
         let (mut node, leader_now) = fresh_leader_3node(1, vec![1, 2, 3]);
-        node.advance_write_index(3);
         node.advance_commit_index(3);
         // Pull the request to arm in_flight.
         let _ = node
@@ -1647,24 +1575,22 @@ mod tests {
             leader_now,
             AppendResult::Success {
                 term,
-                last_write_id: 3,
                 last_commit_id: 3,
             },
         );
 
         let pr = node.replication().peer(2).unwrap();
         assert_eq!(pr.match_index(), 3);
-        // next_index = last_write_id + 1.
+        // next_index = last_commit_id + 1.
         assert_eq!(pr.next_index(), 4);
     }
 
     #[test]
     fn replication_append_result_log_mismatch_walks_back_next_index() {
         let (mut node, leader_now) = fresh_leader_3node(1, vec![1, 2, 3]);
-        node.advance_write_index(5);
         node.advance_commit_index(5);
-        // After election, next_index = local_write_index + 1 *at
-        // election time*. We bumped local_write to 5 via `advance`
+        // After election, next_index = local_commit_index + 1 *at
+        // election time*. We bumped local_commit to 5 via `advance`
         // *after* the election, so peer next_index is still 1.
         // Set it explicitly to model a peer that has already
         // accepted a few entries.
@@ -1684,7 +1610,6 @@ mod tests {
             AppendResult::Reject {
                 term,
                 reason: RejectReason::LogMismatch,
-                last_write_id: 0,
                 last_commit_id: 0,
                 // No hint ⇒ legacy 1-entry decrement.
                 conflict_term: 0,
@@ -1710,7 +1635,6 @@ mod tests {
             AppendResult::Reject {
                 term: leader_term + 5,
                 reason: RejectReason::TermBehind,
-                last_write_id: 0,
                 last_commit_id: 0,
                 conflict_term: 0,
                 conflict_index: 0,
@@ -1723,7 +1647,6 @@ mod tests {
     #[test]
     fn replication_append_result_timeout_clears_in_flight_only() {
         let (mut node, leader_now) = fresh_leader_3node(1, vec![1, 2, 3]);
-        node.advance_write_index(3);
         node.advance_commit_index(3);
         let _ = node
             .replication()
@@ -1794,7 +1717,7 @@ mod tests {
         let p = persistence_with_terms(&[(1, 1), (5, 6)]);
         let next = RaftNode::<TestPersistence>::fast_backoff_next_index(
             &p, 100, // current_next_index
-            20,  // local_write_index
+            20,  // local_commit_index
             5, 6,
         );
         assert_eq!(next, 21);
@@ -1848,8 +1771,7 @@ mod tests {
     #[test]
     fn replication_append_result_fast_backoff_skips_entire_diverged_term() {
         let (mut node, leader_now) = fresh_leader_3node(1, vec![1, 2, 3]);
-        node.advance_write_index(500);
-        node.advance_commit_index(0);
+        node.advance_commit_index(500);
         // Model a peer with `next_index` deep into a divergent tail.
         if let NodeState::Leader(l) = &mut node.state {
             l.peers.get_mut(&2).unwrap().next_index = 500;
@@ -1868,7 +1790,6 @@ mod tests {
             AppendResult::Reject {
                 term: leader_term,
                 reason: RejectReason::LogMismatch,
-                last_write_id: 49,
                 last_commit_id: 0,
                 conflict_term: 99,
                 conflict_index: 50,
@@ -1895,8 +1816,7 @@ mod tests {
         node.persistence
             .term_log
             .push(crate::TermRecord { term: 2, start_tx_id: 100 });
-        node.advance_write_index(500);
-        node.advance_commit_index(0);
+        node.advance_commit_index(500);
         if let NodeState::Leader(l) = &mut node.state {
             l.peers.get_mut(&2).unwrap().next_index = 500;
         }
@@ -1916,7 +1836,6 @@ mod tests {
             AppendResult::Reject {
                 term: leader_term,
                 reason: RejectReason::LogMismatch,
-                last_write_id: 250,
                 last_commit_id: 0,
                 conflict_term: 1,
                 conflict_index: 1,
@@ -1930,7 +1849,7 @@ mod tests {
     #[test]
     fn validate_emits_conflict_hint_on_log_mismatch_with_short_follower() {
         let mut node = fresh(1, vec![1, 2, 3]);
-        // Follower has nothing — local_write_index = 0.
+        // Follower has nothing — local_commit_index = 0.
         let decision = node.validate_append_entries_request(
             Instant::now(),
             2,
@@ -1940,7 +1859,7 @@ mod tests {
             LogEntryRange::empty(),
             0,
         );
-        // `!log_covers_prev` branch: hint is (0, local_write + 1).
+        // `!log_covers_prev` branch: hint is (0, local_commit + 1).
         assert_eq!(
             decision,
             AppendEntriesDecision::Reject {
@@ -1958,7 +1877,7 @@ mod tests {
         // Plant: term 4 starts at 1, term 7 starts at 11.
         node.persistence.term_log.push(crate::TermRecord { term: 4, start_tx_id: 1 });
         node.persistence.term_log.push(crate::TermRecord { term: 7, start_tx_id: 11 });
-        node.local_write_index = 20;
+        node.local_commit_index = 20;
         // Leader says prev_log_tx_id=15, prev_log_term=9 (mismatch:
         // follower has term 7 at index 15).
         let decision = node.validate_append_entries_request(

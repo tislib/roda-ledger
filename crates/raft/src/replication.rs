@@ -64,13 +64,11 @@ pub struct AppendEntriesRequest {
 /// [`PeerReplication::append_result`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AppendResult {
-    /// Peer accepted and durably wrote up to `last_write_id`,
-    /// committed up to `last_commit_id`. `term` is the peer's
-    /// reported term — if it exceeds the leader's current term,
-    /// the leader steps down.
+    /// Peer accepted and durably committed up to `last_commit_id`.
+    /// `term` is the peer's reported term — if it exceeds the
+    /// leader's current term, the leader steps down.
     Success {
         term: Term,
-        last_write_id: TxId,
         last_commit_id: TxId,
     },
     /// Peer rejected. `reason` drives the recovery strategy:
@@ -92,7 +90,6 @@ pub enum AppendResult {
     Reject {
         term: Term,
         reason: RejectReason,
-        last_write_id: TxId,
         last_commit_id: TxId,
         conflict_term: Term,
         conflict_index: TxId,
@@ -183,7 +180,7 @@ impl<'a, P: Persistence> PeerReplication<'a, P> {
     /// cluster.
     ///
     /// The returned range covers `[next_index ..
-    /// local_write_index]`, capped by the configured
+    /// local_commit_index]`, capped by the configured
     /// `max_entries_per_append` and stopping at the first term
     /// boundary (multi-term catch-up takes multiple RPCs). An
     /// empty range is a heartbeat — the AE still ships
