@@ -37,7 +37,7 @@ use crate::follower::FollowerState;
 use crate::leader::LeaderState;
 use crate::node::{NodeState, RaftNode};
 use crate::persistence::Persistence;
-use crate::request_vote::{RequestVoteReply, RequestVoteRequest};
+use crate::request_vote::{RequestVoteResult, RequestVote};
 use crate::types::{NodeId, Term};
 
 // ─── Public types ────────────────────────────────────────────────────
@@ -143,7 +143,7 @@ impl<'a, P: Persistence> Election<'a, P> {
     /// when not Candidate. Pure read — caller may invoke many times.
     /// The cluster sends these concurrently and feeds the outcomes
     /// back via [`Self::handle_votes`].
-    pub fn get_requests(&self) -> Vec<(NodeId, RequestVoteRequest)> {
+    pub fn get_requests(&self) -> Vec<(NodeId, RequestVote)> {
         self.node.election_get_requests()
     }
 
@@ -169,8 +169,8 @@ impl<'a, P: Persistence> Election<'a, P> {
     pub fn handle_request_vote(
         &mut self,
         now: Instant,
-        req: RequestVoteRequest,
-    ) -> RequestVoteReply {
+        req: RequestVote,
+    ) -> RequestVoteResult {
         self.node.election_handle_request_vote(now, req)
     }
 }
@@ -206,7 +206,7 @@ impl<P: Persistence> RaftNode<P> {
         self.start_election_round(now)
     }
 
-    pub(crate) fn election_get_requests(&self) -> Vec<(NodeId, RequestVoteRequest)> {
+    pub(crate) fn election_get_requests(&self) -> Vec<(NodeId, RequestVote)> {
         let term = match &self.state {
             NodeState::Candidate(c) => c.election_term,
             _ => return Vec::new(),
@@ -220,7 +220,7 @@ impl<P: Persistence> RaftNode<P> {
             .map(|peer| {
                 (
                     peer,
-                    RequestVoteRequest {
+                    RequestVote {
                         from: self.self_id,
                         term,
                         last_tx_id,
@@ -277,9 +277,9 @@ impl<P: Persistence> RaftNode<P> {
     pub(crate) fn election_handle_request_vote(
         &mut self,
         now: Instant,
-        req: RequestVoteRequest,
-    ) -> RequestVoteReply {
-        let RequestVoteRequest {
+        req: RequestVote,
+    ) -> RequestVoteResult {
+        let RequestVote {
             from,
             term,
             last_tx_id,
@@ -289,7 +289,7 @@ impl<P: Persistence> RaftNode<P> {
         let current_term = self.current_term();
 
         if term < current_term {
-            return RequestVoteReply {
+            return RequestVoteResult {
                 term: current_term,
                 granted: false,
             };
@@ -308,7 +308,7 @@ impl<P: Persistence> RaftNode<P> {
         let candidate_up_to_date = (last_term > our_last_term)
             || (last_term == our_last_term && last_tx_id >= our_last_tx);
         if !candidate_up_to_date {
-            return RequestVoteReply {
+            return RequestVoteResult {
                 term: self.current_term(),
                 granted: false,
             };
@@ -319,7 +319,7 @@ impl<P: Persistence> RaftNode<P> {
             self.election_timer.reset(now);
         }
 
-        RequestVoteReply {
+        RequestVoteResult {
             term: self.current_term(),
             granted,
         }

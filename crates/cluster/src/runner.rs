@@ -21,8 +21,8 @@ pub fn run(config_path: &Path) -> Result<(), Box<dyn std::error::Error + Send + 
         config_path.display()
     );
 
-    let cluster = ClusterNode::new(cfg)?;
-    let handles = cluster.run()?;
+    let mut cluster = ClusterNode::new(cfg)?;
+    cluster.run()?;
 
     // Signal-handling needs a tokio runtime; the cluster itself runs
     // entirely on its own dedicated OS threads with private runtimes,
@@ -34,7 +34,7 @@ pub fn run(config_path: &Path) -> Result<(), Box<dyn std::error::Error + Send + 
     signal_rt.block_on(shutdown_signal());
 
     info!("received shutdown signal, draining cluster");
-    drop(handles);
+    drop(cluster);
     Ok(())
 }
 

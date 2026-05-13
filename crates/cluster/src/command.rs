@@ -16,12 +16,6 @@
 use ::proto::node as proto;
 use tokio::sync::oneshot;
 
-/// Inbound `AppendEntries`. Consumed by the raft command loop.
-pub struct AppendEntriesMsg {
-    pub req: proto::AppendEntriesRequest,
-    pub reply: oneshot::Sender<proto::AppendEntriesResponse>,
-}
-
 /// Inbound `RequestVote`. Consumed by the consensus loop.
 pub struct RequestVoteMsg {
     pub req: proto::RequestVoteRequest,

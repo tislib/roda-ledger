@@ -3,7 +3,7 @@
 //!
 //! Two flavours:
 //!
-//! - [`spawn_grpc_thread`] — a plain `current_thread` runtime. Used for
+//! - [`spawn_tokio_thread`] — a plain `current_thread` runtime. Used for
 //!   the client-facing Ledger gRPC server, which is fully `Send` and
 //!   has no `!Send` co-tenants.
 //! - [`spawn_local_thread`] — adds a `tokio::task::LocalSet` on top of
@@ -30,7 +30,7 @@ use tokio::task::LocalSet;
 ///
 /// `name` is applied to both the OS thread and the runtime's worker
 /// for clean stack traces and `top -H` output.
-pub(crate) fn spawn_grpc_thread<F>(name: &str, fut: F) -> std::io::Result<thread::JoinHandle<()>>
+pub(crate) fn spawn_tokio_thread<F>(name: &str, fut: F) -> std::io::Result<thread::JoinHandle<()>>
 where
     F: Future<Output = ()> + Send + 'static,
 {
@@ -47,7 +47,7 @@ where
         })
 }
 
-/// Variant of [`spawn_grpc_thread`] that hosts a `tokio::task::LocalSet`
+/// Variant of [`spawn_tokio_thread`] that hosts a `tokio::task::LocalSet`
 /// on the dedicated thread, so the future (and any tasks it
 /// `spawn_local`s) can hold `!Send` state — `Rc<RefCell<…>>`,
 /// `LocalSet`-only typestate, etc.
@@ -83,56 +83,4 @@ where
             let local = LocalSet::new();
             rt.block_on(local.run_until(build()));
         })
-}
-
-/// Join the dedicated gRPC server threads owned by a `*Handles` Drop.
-///
-/// Three host-runtime cases, each handled differently:
-/// - **Multi-worker runtime**: wrap in `block_in_place` so the parked
-///   worker can be replaced while the join proceeds — important
-///   because in-flight gRPC handlers may be awaiting oneshots driven
-///   by the raft loop on that same runtime.
-/// - **Single-worker runtime** (`current_thread`, or `multi_thread`
-///   with `worker_threads = 1`): plain `join()`, plus a warning. The
-///   join itself does not deadlock — the dedicated gRPC runtime exits
-///   independently — but a parked AppendEntries reply on a stalled
-///   host runtime could keep the gRPC drain pinned. Tests that drive
-///   the cluster lifecycle should use `flavor = "multi_thread"` with
-///   `worker_threads >= 2`.
-/// - **No host runtime** (production `roda-server` main path post-
-///   refactor): plain `join()`, no warning. The cluster's own
-///   dedicated thread runtimes drive their work to completion
-///   independently of the caller, so there's nothing to swap in even
-///   if we wanted to.
-pub(crate) fn join_grpc_threads(
-    label: &'static str,
-    threads: impl IntoIterator<Item = Option<thread::JoinHandle<()>>>,
-) {
-    let owned: Vec<thread::JoinHandle<()>> = threads.into_iter().flatten().collect();
-    if owned.is_empty() {
-        return;
-    }
-
-    let join_all = move || {
-        for t in owned {
-            if let Err(e) = t.join() {
-                error!("{}: gRPC thread panicked: {:?}", label, e);
-            }
-        }
-    };
-
-    match tokio::runtime::Handle::try_current() {
-        Ok(h) if h.metrics().num_workers() > 1 => tokio::task::block_in_place(join_all),
-        Ok(_) => {
-            spdlog::warn!(
-                "{}: Drop on a single-worker runtime — gRPC thread join may stall \
-                 if a parked AppendEntries reply needs the host runtime to advance \
-                 (test should use #[tokio::test(flavor = \"multi_thread\")] with \
-                 worker_threads >= 2)",
-                label
-            );
-            join_all();
-        }
-        Err(_) => join_all(),
-    }
 }

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::Sim;
 use common::mem_persistence::MemPersistence;
-use raft::{LogEntryRange, NodeId, Persistence, RaftConfig, RaftNode, RequestVoteRequest, Role};
+use raft::{LogEntryRange, NodeId, Persistence, RaftConfig, RaftNode, RequestVote, Role};
 
 fn await_leader_in(sim: &mut Sim, ids: &[NodeId]) -> NodeId {
     let deadline = sim.clock() + Duration::from_secs(5);
@@ -126,7 +126,7 @@ fn restart_preserves_one_vote_per_term_rule() {
     let mut node = RaftNode::new(1, vec![1, 2, 3], p, RaftConfig::default(), 42);
     let reply = node.election().handle_request_vote(
         Instant::now(),
-        RequestVoteRequest {
+        RequestVote {
             from: 2,
             term,
             last_tx_id: 0,

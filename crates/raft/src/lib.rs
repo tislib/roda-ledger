@@ -61,7 +61,7 @@ pub use log_entry::LogEntryRange;
 pub use node::{AppendEntriesDecision, RaftConfig, RaftNode};
 pub use persistence::{Persistence, TermRecord};
 pub use replication::{AppendEntriesRequest, AppendResult, PeerReplication, Replication};
-pub use request_vote::{RequestVoteReply, RequestVoteRequest};
+pub use request_vote::{RequestVoteResult, RequestVote};
 pub use role::Role;
 pub use timer::ElectionTimerConfig;
 pub use types::{NodeId, RejectReason, Term, TxId};

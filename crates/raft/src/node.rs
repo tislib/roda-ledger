@@ -977,7 +977,7 @@ impl<P: Persistence> RaftNode<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::request_vote::RequestVoteRequest;
+    use crate::request_vote::RequestVote;
 
     /// Tiny in-test in-memory persistence, mirroring
     /// `tests/common/mem_persistence.rs`. The trait abstraction lets
@@ -1134,7 +1134,7 @@ mod tests {
         let mut node = fresh(1, vec![1, 2, 3]);
         let reply = node.election().handle_request_vote(
             Instant::now(),
-            RequestVoteRequest {
+            RequestVote {
                 from: 2,
                 term: 5,
                 last_tx_id: 0,
@@ -1238,7 +1238,7 @@ mod tests {
         // term (cheapest way to advance current_term in unit tests).
         let _ = node.election().handle_request_vote(
             Instant::now(),
-            RequestVoteRequest {
+            RequestVote {
                 from: 2,
                 term: 5,
                 last_tx_id: 0,

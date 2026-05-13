@@ -27,7 +27,7 @@
 use ::proto::node::{self as nproto, node_client::NodeClient as ProtoNodeClient};
 use client::{ClusterClient, NodeClient, PipelineIndex, RetryConfig, SubmitResult};
 use cluster::Role;
-use cluster::cluster_mirror::ClusterMirror;
+use cluster::cluster_view::ClusterView;
 use cluster::config::{ClusterNodeSection, ClusterSection, Config, PeerConfig, ServerSection};
 use cluster::durable::{Term, Vote};
 use cluster::ledger_handler::LedgerHandler;
@@ -272,7 +272,7 @@ struct BareComponents {
     term: Arc<Term>,
     #[allow(dead_code)]
     vote: Arc<Vote>,
-    mirror: Arc<ClusterMirror>,
+    mirror: Arc<ClusterView>,
     ledger_slot: Arc<LedgerSlot>,
 }
 
@@ -660,7 +660,7 @@ impl ClusterTestingControl {
 
         let term = Arc::new(Term::open_in_dir(&dir_str).map_err(ClusterTestingError::Build)?);
         let vote = Arc::new(Vote::open_in_dir(&dir_str).map_err(ClusterTestingError::Build)?);
-        let mirror = ClusterMirror::new();
+        let mirror = ClusterView::new();
         mirror.set_role_for_standalone(role);
         let ledger_slot = Arc::new(LedgerSlot::new(ledger.clone()));
 
@@ -726,20 +726,6 @@ impl ClusterTestingControl {
         Ok(node.ledger())
     }
 
-    /// Live `Arc<LedgerSlot>` (the swap point used by divergence
-    /// reseed). Works in all modes.
-    pub fn ledger_slot(&self, i: usize) -> Result<Arc<LedgerSlot>, ClusterTestingError> {
-        let slot = self.slot(i)?;
-        if let Some(b) = &slot.bare {
-            return Ok(b.ledger_slot.clone());
-        }
-        let node = slot
-            .node
-            .as_ref()
-            .ok_or(ClusterTestingError::NotStarted { idx: i })?;
-        Ok(node.ledger_slot())
-    }
-
     /// Bare-mode-only accessors (the running modes hide these
     /// inside the supervisor).
     pub fn term(&self, i: usize) -> Result<Arc<Term>, ClusterTestingError> {
@@ -756,7 +742,7 @@ impl ClusterTestingControl {
     /// `LedgerHandler`. The mirror is constructed pinned to the role
     /// passed into [`ClusterTestingMode::Bare`]; `mirror.is_leader()`
     /// gates writes through the handler.
-    pub fn mirror(&self, i: usize) -> Result<Arc<ClusterMirror>, ClusterTestingError> {
+    pub fn mirror(&self, i: usize) -> Result<Arc<ClusterView>, ClusterTestingError> {
         let bare = self.bare(i)?;
         Ok(bare.mirror.clone())
     }

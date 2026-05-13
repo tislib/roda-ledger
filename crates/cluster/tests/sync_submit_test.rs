@@ -3,7 +3,7 @@ mod tests {
     use ::proto::ledger::{
         Deposit, SubmitAndWaitRequest, SubmitBatchAndWaitRequest, Transfer, WaitLevel, Withdrawal,
     };
-    use cluster::{ClusterMirror, Role, Server, Term, Vote};
+    use cluster::{ClusterView, Role, Server, Term, Vote};
     use ledger::ledger::{Ledger, LedgerConfig};
     use ledger::transaction::{Operation, WaitLevel as InternalWaitLevel};
     use std::net::SocketAddr;
@@ -226,7 +226,7 @@ mod tests {
         let server_ledger = ledger.clone();
         let term = Arc::new(Term::open_in_dir(&data_dir).unwrap());
         let vote = Arc::new(Vote::open_in_dir(&data_dir).unwrap());
-        let mirror = ClusterMirror::new();
+        let mirror = ClusterView::new();
         mirror.set_role_for_standalone(Role::Leader);
         // Bare server has no cluster_commit_index advancement; tests using
         // ClusterCommit wait levels won't be exercised against this setup.

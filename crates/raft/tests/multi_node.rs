@@ -11,7 +11,7 @@ use common::Sim;
 use common::mem_persistence::MemPersistence;
 use raft::{
     AppendEntriesDecision, AppendResult, LogEntryRange, NodeId, Persistence, RaftConfig, RaftNode,
-    RejectReason, RequestVoteRequest, Role,
+    RejectReason, RequestVote, Role,
 };
 
 fn pick_leader(sim: &Sim) -> Option<NodeId> {
@@ -158,7 +158,7 @@ fn higher_term_request_vote_during_candidacy_forces_step_down() {
 
     let _ = node.election().handle_request_vote(
         now,
-        RequestVoteRequest {
+        RequestVote {
             from: 2,
             term: 99,
             last_tx_id: 0,
@@ -370,7 +370,7 @@ fn append_entries_from_old_leader_is_rejected() {
     // Force the node up to term 5 via observing a higher term.
     let _ = node.election().handle_request_vote(
         Instant::now(),
-        RequestVoteRequest {
+        RequestVote {
             from: 2,
             term: 5,
             last_tx_id: 0,
@@ -473,7 +473,7 @@ fn vote_denied_when_candidate_last_term_below_ours() {
 
     let reply = node.election().handle_request_vote(
         Instant::now(),
-        RequestVoteRequest {
+        RequestVote {
             from: 2,
             term: 6,
             last_tx_id: 10, // higher than ours
@@ -505,7 +505,7 @@ fn vote_denied_when_same_last_term_but_lower_last_tx_id() {
 
     let reply = node.election().handle_request_vote(
         Instant::now(),
-        RequestVoteRequest {
+        RequestVote {
             from: 2,
             term: 6,
             last_tx_id: 7, // strictly less than ours
@@ -537,7 +537,7 @@ fn vote_granted_when_candidate_last_term_above_ours() {
 
     let reply = node.election().handle_request_vote(
         Instant::now(),
-        RequestVoteRequest {
+        RequestVote {
             from: 2,
             term: 6,
             last_tx_id: 2,
@@ -565,7 +565,7 @@ fn duplicate_request_vote_from_same_candidate_grants_again() {
     // First RV from candidate 2 at term 3 — granted.
     let first = node.election().handle_request_vote(
         now,
-        RequestVoteRequest {
+        RequestVote {
             from: 2,
             term: 3,
             last_tx_id: 0,
@@ -578,7 +578,7 @@ fn duplicate_request_vote_from_same_candidate_grants_again() {
     // be granted again (idempotent on duplicate inbound RPCs).
     let second = node.election().handle_request_vote(
         now,
-        RequestVoteRequest {
+        RequestVote {
             from: 2,
             term: 3,
             last_tx_id: 0,
@@ -594,7 +594,7 @@ fn duplicate_request_vote_from_same_candidate_grants_again() {
     // A different candidate at the same term — refused.
     let third = node.election().handle_request_vote(
         now,
-        RequestVoteRequest {
+        RequestVote {
             from: 3,
             term: 3,
             last_tx_id: 0,

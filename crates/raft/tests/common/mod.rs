@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use raft::{
     AppendEntriesDecision, AppendResult, ElectionTimerConfig, LogEntryRange, NodeId, RaftConfig,
-    RaftNode, RejectReason, RequestVoteRequest, Role, Term, TxId, VoteOutcome,
+    RaftNode, RejectReason, RequestVote, Role, Term, TxId, VoteOutcome,
 };
 // `Wakeup` is the return type of `Election::tick`; harness re-polls it
 // after every event to schedule the next `Delivery::Tick`.
@@ -537,7 +537,7 @@ impl Sim {
                 let reply = match self.nodes.get_mut(&s.target).and_then(|b| b.node.as_mut()) {
                     Some(n) => n.election().handle_request_vote(
                         now,
-                        RequestVoteRequest {
+                        RequestVote {
                             from,
                             term,
                             last_tx_id,
@@ -594,7 +594,7 @@ impl Sim {
             .unwrap_or(false);
 
         if started {
-            let requests: Vec<(NodeId, RequestVoteRequest)> = self
+            let requests: Vec<(NodeId, RequestVote)> = self
                 .nodes
                 .get_mut(&src)
                 .and_then(|b| b.node.as_mut())
