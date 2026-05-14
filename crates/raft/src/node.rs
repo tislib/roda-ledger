@@ -343,6 +343,15 @@ impl<P: Persistence> RaftNode<P> {
         self.persistence.term_at_tx(tx_id).map(|r| r.term)
     }
 
+    /// Snapshot of the durable term log (ascending). Used by the
+    /// leader-side cluster driver to ship the full term log on a
+    /// handshake — the follower applies it so its term log mirrors
+    /// the leader's view for every entry below `local_commit_index`.
+    /// Stop-gap until `InstallSnapshot` covers cross-term catch-up.
+    pub fn term_log_snapshot(&self) -> Vec<crate::TermRecord> {
+        self.persistence.iter_term_records()
+    }
+
     // ─── replication() ───────────────────────────────────────────────────
 
     /// Entry point for the cluster-driven leader-side replication
@@ -526,7 +535,7 @@ impl<P: Persistence> RaftNode<P> {
         now: Instant,
         from: NodeId,
         term: Term,
-        term_first_tx_id: TxId,
+        leader_term_records: &[crate::TermRecord],
         prev_log_tx_id: TxId,
         prev_log_term: Term,
     ) -> HandshakeDecision {
@@ -542,13 +551,17 @@ impl<P: Persistence> RaftNode<P> {
         if term > current_term {
             self.observe_higher_term(term);
         }
-        // Term-log boundary is gated against the term log's own watermark,
-        // not `current_term()` (which is `max(term_log, vote_log)`): a
-        // candidate's vote-log may have raced ahead during an election,
-        // leaving the term log behind. We still need to record the leader's
-        // term boundary here so `term_at_tx` resolves.
-        if term_first_tx_id != 0 && term > self.persistence.current_term() {
-            self.persistence.observe_term(term, term_first_tx_id);
+        // Ingest the leader's full term log so the §5.3 anchor below
+        // resolves for every entry the follower may have below
+        // `local_commit_index`. `observe_term` is monotone, so we only
+        // apply records strictly above the term log's current term —
+        // earlier records were either already observed or are missing
+        // because of the cross-term-catch-up gap that InstallSnapshot
+        // will eventually close.
+        for record in leader_term_records {
+            if record.term > self.persistence.current_term() {
+                self.persistence.observe_term(record.term, record.start_tx_id);
+            }
         }
         self.transition_to_follower(now, Some(from));
         self.election_timer.reset(now);
@@ -720,6 +733,9 @@ mod tests {
         }
         fn truncate_term_after(&mut self, tx_id: TxId) {
             self.term_log.retain(|r| r.start_tx_id <= tx_id);
+        }
+        fn iter_term_records(&self) -> Vec<crate::TermRecord> {
+            self.term_log.clone()
         }
         fn vote_term(&self) -> Term {
             self.vote_term
@@ -930,7 +946,7 @@ mod tests {
         );
         assert_eq!(node.current_term(), 5);
 
-        let decision = node.validate_handshake(Instant::now(), 2, 3, 0, 0, 0);
+        let decision = node.validate_handshake(Instant::now(), 2, 3, &[], 0, 0);
         assert_eq!(
             decision,
             HandshakeDecision::Reject {
@@ -943,7 +959,8 @@ mod tests {
     #[test]
     fn validate_handshake_accepts_with_no_prior_log() {
         let mut node = fresh(1, vec![1, 2, 3]);
-        let decision = node.validate_handshake(Instant::now(), 2, 1, 1, 0, 0);
+        let records = [crate::TermRecord { term: 1, start_tx_id: 1 }];
+        let decision = node.validate_handshake(Instant::now(), 2, 1, &records, 0, 0);
         assert_eq!(decision, HandshakeDecision::Accept);
         assert_eq!(node.role(), Role::Follower);
         assert_eq!(node.current_term(), 1);
@@ -952,8 +969,8 @@ mod tests {
     #[test]
     fn validate_handshake_records_term_boundary() {
         let mut node = fresh(1, vec![1, 2, 3]);
-        let _ = node.validate_handshake(Instant::now(), 2, 5, 42, 0, 0);
-        // observe_term recorded (5, 42) — term_at_tx must reflect it.
+        let records = [crate::TermRecord { term: 5, start_tx_id: 42 }];
+        let _ = node.validate_handshake(Instant::now(), 2, 5, &records, 0, 0);
         assert_eq!(node.term_at_tx(42), Some(5));
         assert_eq!(node.term_at_tx(100), Some(5));
     }
@@ -964,7 +981,7 @@ mod tests {
         node.persistence.commit_term(1, 0);
         node.local_commit_index = 5;
 
-        let decision = node.validate_handshake(Instant::now(), 2, 2, 0, 5, 2);
+        let decision = node.validate_handshake(Instant::now(), 2, 2, &[], 5, 2);
         assert_eq!(
             decision,
             HandshakeDecision::Reject {
@@ -981,7 +998,7 @@ mod tests {
         node.local_commit_index = 5;
         node.cluster_commit_index = 2;
 
-        let _ = node.validate_handshake(Instant::now(), 2, 2, 0, 5, 2);
+        let _ = node.validate_handshake(Instant::now(), 2, 2, &[], 5, 2);
         assert_eq!(node.commit_index(), 4);
         assert_eq!(node.cluster_commit_index(), 2);
     }

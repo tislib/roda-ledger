@@ -346,7 +346,7 @@ fn leader_step_down_preserves_commit_index() {
         t0 + Duration::from_secs(61),
         2,
         term_now + 1,
-        0,
+        &[],
         5,
         term_now,
     );

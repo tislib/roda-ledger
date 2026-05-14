@@ -331,8 +331,10 @@ impl<P: Persistence> RaftNode<P> {
     /// Term of the local log entry at `local_commit_index`. `0`
     /// means the log is empty (required by §5.4.1's up-to-date
     /// check). When `local_commit_index > 0` there is, by
-    /// construction, a covering term-log record — a `None` here
-    /// means the persistence layer is corrupted, so we `expect`.
+    /// construction, a covering term-log record (the leader ships
+    /// its full term log on every handshake; the follower applies
+    /// it). A `None` here means the persistence layer is corrupted,
+    /// so we `expect`.
     pub(crate) fn local_last_term(&self) -> Term {
         if self.local_commit_index == 0 {
             return 0;

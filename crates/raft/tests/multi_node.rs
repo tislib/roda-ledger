@@ -290,11 +290,12 @@ fn empty_follower_rejects_then_accepts_after_walk_back() {
 #[test]
 fn prev_log_tx_id_zero_skips_term_match_check() {
     let mut node = fresh_node(1, vec![1, 2]);
+    let records = [raft::TermRecord { term: 5, start_tx_id: 1 }];
     let decision = node.validate_handshake(
         Instant::now(),
         2,
         5,
-        1, // term_first_tx_id
+        &records,
         0,
         99, // prev_log_term=99 ignored because prev_log_tx_id=0
     );
@@ -311,7 +312,8 @@ fn prev_log_tx_id_zero_skips_term_match_check() {
 #[test]
 fn leader_commit_clamp_to_local_log() {
     let mut node = fresh_node(1, vec![1, 2]);
-    let decision = node.validate_handshake(Instant::now(), 2, 1, 1, 0, 0);
+    let records = [raft::TermRecord { term: 1, start_tx_id: 1 }];
+    let decision = node.validate_handshake(Instant::now(), 2, 1, &records, 0, 0);
     assert_eq!(decision, HandshakeDecision::Accept);
     // Driver durably applies 3 entries, then advances cluster index
     // from the leader's claim of 10 — clamped to local=3.
@@ -335,7 +337,7 @@ fn append_entries_from_old_leader_is_rejected() {
         },
     );
     assert_eq!(node.current_term(), 5);
-    let decision = node.validate_handshake(Instant::now(), 3, 3, 0, 0, 0);
+    let decision = node.validate_handshake(Instant::now(), 3, 3, &[], 0, 0);
     assert_eq!(
         decision,
         HandshakeDecision::Reject {
@@ -583,7 +585,7 @@ fn heartbeat_propagates_leader_commit_advance() {
     assert_eq!(node.cluster_commit_index(), 0);
 
     // Handshake at term 1; driver then advances cluster commit to 2.
-    let decision = node.validate_handshake(Instant::now(), 2, 1, 0, 3, 1);
+    let decision = node.validate_handshake(Instant::now(), 2, 1, &[], 3, 1);
     assert_eq!(decision, HandshakeDecision::Accept);
     node.advance_cluster_index(2);
     assert_eq!(node.cluster_commit_index(), 2);
@@ -610,7 +612,7 @@ fn heartbeat_leader_commit_clamps_to_local_commit() {
 
     // Handshake; driver claims leader_commit=10 (intentionally above
     // our local commit). advance_cluster_index clamps to local=3.
-    let _ = node.validate_handshake(Instant::now(), 2, 1, 0, 3, 1);
+    let _ = node.validate_handshake(Instant::now(), 2, 1, &[], 3, 1);
     node.advance_cluster_index(10);
     assert_eq!(
         node.cluster_commit_index(),
@@ -645,7 +647,7 @@ fn local_commit_index_survives_election_loss() {
 
     // Handshake at a strictly higher term (a different node won
     // the election). prev_log_tx_id = 0 short-circuits the §5.3 check.
-    let _ = node.validate_handshake(t0 + Duration::from_secs(60), 2, term_now + 1, 0, 0, 0);
+    let _ = node.validate_handshake(t0 + Duration::from_secs(60), 2, term_now + 1, &[], 0, 0);
     assert!(matches!(node.role(), Role::Follower));
     // Survives the Candidate → Follower transition.
     assert_eq!(node.commit_index(), 3);
@@ -869,7 +871,8 @@ fn cluster_commit_stuck_at_prior_term_boundary_after_promotion() {
     // leader_commit=0 (the prior leader never reached quorum). Driver
     // applies the entries to the ledger; cluster_commit stays at 0
     // because leader_commit was 0.
-    let _ = node.validate_handshake(t0, 2, 1, 1, 0, 0);
+    let records = [raft::TermRecord { term: 1, start_tx_id: 1 }];
+    let _ = node.validate_handshake(t0, 2, 1, &records, 0, 0);
     node.advance_local_index(200);
     assert_eq!(node.commit_index(), 200);
     assert_eq!(node.cluster_commit_index(), 0);

@@ -57,14 +57,14 @@ fn truncation_below_cluster_commit_index_panics_in_debug() {
 
     // First handshake: matching prev_log; driver then advances cluster
     // commit to 5.
-    let _ = node.validate_handshake(now, 2, 1, 0, 10, 1);
+    let _ = node.validate_handshake(now, 2, 1, &[], 10, 1);
     node.advance_cluster_index(5);
     assert_eq!(node.cluster_commit_index(), 5);
 
     // Second handshake: deliberately mismatched prev_log_term, forcing
     // truncation to tx_id 1 — strictly below cluster_commit_index=5.
     // Triggers the debug_assert.
-    let _ = node.validate_handshake(now, 2, 1, 0, 2, 99);
+    let _ = node.validate_handshake(now, 2, 1, &[], 2, 99);
 }
 
 // ─── RaftConfig::validate panics at construction ───────────────────────

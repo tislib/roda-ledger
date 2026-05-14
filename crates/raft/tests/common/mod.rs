@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use raft::{
     HandshakeDecision, AppendResult, ElectionTimerConfig, LogEntryRange, NodeId, RaftConfig,
-    RaftNode, RejectReason, RequestVote, Role, Term, TxId, VoteOutcome,
+    RaftNode, RejectReason, RequestVote, Role, Term, TermRecord, TxId, VoteOutcome,
 };
 // `Wakeup` is the return type of `Election::tick`; harness re-polls it
 // after every event to schedule the next `Delivery::Tick`.
@@ -56,7 +56,7 @@ enum Delivery {
     AppendEntries {
         from: NodeId,
         term: Term,
-        term_first_tx_id: TxId,
+        leader_term_records: Vec<TermRecord>,
         prev_log_tx_id: TxId,
         prev_log_term: Term,
         entries: LogEntryRange,
@@ -497,7 +497,7 @@ impl Sim {
             Delivery::AppendEntries {
                 from,
                 term,
-                term_first_tx_id,
+                leader_term_records,
                 prev_log_tx_id,
                 prev_log_term,
                 entries,
@@ -508,7 +508,7 @@ impl Sim {
                     now,
                     from,
                     term,
-                    term_first_tx_id,
+                    &leader_term_records,
                     prev_log_tx_id,
                     prev_log_term,
                     entries,
@@ -673,7 +673,7 @@ impl Sim {
         now: Instant,
         from: NodeId,
         term: Term,
-        term_first_tx_id: TxId,
+        leader_term_records: &[TermRecord],
         prev_log_tx_id: TxId,
         prev_log_term: Term,
         entries: LogEntryRange,
@@ -684,7 +684,7 @@ impl Sim {
                 now,
                 from,
                 term,
-                term_first_tx_id,
+                leader_term_records,
                 prev_log_tx_id,
                 prev_log_term,
             ),
@@ -817,14 +817,14 @@ impl Sim {
             };
             let Some(req) = req else { continue };
 
-            let (term, term_first_tx_id, prev_log_tx_id, prev_log_term) =
+            let (term, leader_term_records, prev_log_tx_id, prev_log_term) =
                 match self.nodes.get(&src).and_then(|b| b.node.as_ref()) {
                     Some(n) => {
                         let prev = next_index.saturating_sub(1);
                         let prev_term = n.term_at_tx(prev).unwrap_or(0);
                         (
                             n.current_term(),
-                            n.current_term_first_tx(),
+                            n.term_log_snapshot(),
                             prev,
                             prev_term,
                         )
@@ -840,7 +840,7 @@ impl Sim {
             let delivery = Delivery::AppendEntries {
                 from: src,
                 term,
-                term_first_tx_id,
+                leader_term_records,
                 prev_log_tx_id,
                 prev_log_term,
                 entries: req.entries,

@@ -133,7 +133,8 @@ fn term_log_truncates_with_entry_log() {
     // Drive entries 1..5 at term 1 into the follower. The cluster
     // acks durability via `advance`, which is what advances both
     // watermarks.
-    let _ = node.validate_handshake(Instant::now(), 2, 1, 1, 0, 0);
+    let records = [raft::TermRecord { term: 1, start_tx_id: 1 }];
+    let _ = node.validate_handshake(Instant::now(), 2, 1, &records, 0, 0);
     node.advance_local_index(5);
     assert_eq!(node.commit_index(), 5);
 
@@ -141,7 +142,7 @@ fn term_log_truncates_with_entry_log() {
     // prev_log_term=2 — mismatch. Decision must surface
     // `truncate_after = Some(4)`; the term log is truncated
     // synchronously inside validate_handshake.
-    let decision = node.validate_handshake(Instant::now(), 2, 2, 0, 5, 2);
+    let decision = node.validate_handshake(Instant::now(), 2, 2, &[], 5, 2);
     assert_eq!(
         decision,
         HandshakeDecision::Reject {
@@ -219,7 +220,8 @@ fn figure_8_new_leader_does_not_commit_prior_term_entries_by_replica_count() {
     // Phase 1 — receive entries 1..=5 at term 1 from a leader
     // whose own commit watermark is still 0 (it crashed before
     // achieving majority on these entries).
-    let _ = node.validate_handshake(t0 + Duration::from_millis(10), 2, 1, 1, 0, 0);
+    let records = [raft::TermRecord { term: 1, start_tx_id: 1 }];
+    let _ = node.validate_handshake(t0 + Duration::from_millis(10), 2, 1, &records, 0, 0);
     // Cluster acks ledger-apply; cluster_commit stays at 0 because
     // leader_commit was 0. Models the §5.4.2 scenario: prior-term
     // entries present locally but not committed cluster-wide.
