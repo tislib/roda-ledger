@@ -3,9 +3,13 @@ use proto::node::{
     NodeRole, ReplicationFollowerMessage, ReplicationLeaderMessage, RequestVoteRequest,
     RequestVoteResponse,
 };
-use raft::{Role, Term};
+use raft::{
+    AppendEntriesDecision, AppendEntriesRequest, AppendResult, LogEntryRange, NodeId, Role, Term,
+    TxId,
+};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::time::Instant;
 use tokio::sync::watch::Sender;
 use tokio::sync::{Mutex, mpsc};
 use tokio::sync::{oneshot, watch};
@@ -116,6 +120,27 @@ impl ClusterView {
             cluster_view: self.clone(),
         }
     }
+
+    pub fn testing_context(self: &Arc<ClusterView>) -> ClusterViewTestingContext {
+        ClusterViewTestingContext {
+            cluster_view: self.clone(),
+        }
+    }
+}
+
+/// Test-only handle for driving `ClusterView` state without a running
+/// Consensus loop. Bare-mode harness tests use it to pin a role so
+/// `LedgerHandler` writes pass `ensure_writable`.
+pub struct ClusterViewTestingContext {
+    cluster_view: Arc<ClusterView>,
+}
+
+impl ClusterViewTestingContext {
+    pub fn set_role_for_standalone(&self, role: Role) {
+        self.cluster_view
+            .role
+            .store(role_to_u8(role), Ordering::Release);
+    }
 }
 
 pub struct ClusterViewReplicationContext {
@@ -125,6 +150,49 @@ pub struct ClusterViewReplicationContext {
 impl ClusterViewReplicationContext {
     pub(crate) fn role_listener(&self) -> watch::Receiver<Role> {
         self.cluster_view.role_watcher.subscribe()
+    }
+
+    pub(crate) async fn get_append_range(
+        &self,
+        peer_id: NodeId,
+        now: Instant,
+    ) -> Option<AppendEntriesRequest> {
+        let _ = (peer_id, now);
+        todo!()
+    }
+
+    pub(crate) async fn append_result(
+        &self,
+        peer_id: NodeId,
+        now: Instant,
+        result: AppendResult,
+    ) {
+        let _ = (peer_id, now, result);
+        todo!()
+    }
+
+    pub(crate) async fn advance_commit_index(&self, local_commit_index: TxId) {
+        let _ = local_commit_index;
+        todo!()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn validate_append_entries_request(
+        &self,
+        now: Instant,
+        from: NodeId,
+        term: Term,
+        prev_log_tx_id: TxId,
+        prev_log_term: Term,
+        entries: LogEntryRange,
+        leader_commit: TxId,
+    ) -> AppendEntriesDecision {
+        let _ = (now, from, term, prev_log_tx_id, prev_log_term, entries, leader_commit);
+        todo!()
+    }
+
+    pub(crate) async fn replication_command_receiver(&self) -> mpsc::Receiver<ReplicationCommand> {
+        todo!()
     }
 }
 
@@ -140,6 +208,7 @@ impl ClusterViewConsensusContext {
         self.cluster_view
             .current_term
             .store(term, Ordering::Release);
+        self.cluster_view.role_watcher.send(role).unwrap();
     }
     pub(crate) fn node_id(&self) -> u64 {
         self.cluster_view.node_id

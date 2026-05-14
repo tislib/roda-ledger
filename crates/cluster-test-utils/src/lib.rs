@@ -31,8 +31,7 @@ use cluster::cluster_view::ClusterView;
 use cluster::config::{ClusterNodeSection, ClusterSection, Config, PeerConfig, ServerSection};
 use cluster::durable::{Term, Vote};
 use cluster::ledger_handler::LedgerHandler;
-use cluster::ledger_slot::LedgerSlot;
-use cluster::node::{ClusterNode, Handles};
+use cluster::node::ClusterNode;
 use ledger::config::LedgerConfig;
 use ledger::ledger::Ledger;
 use ledger::wait_strategy::WaitStrategy;
@@ -215,7 +214,7 @@ impl Default for ClusterTestingConfig {
             append_entries_max_bytes: 256 * 1024,
             transaction_count_per_segment: 10_000,
             snapshot_frequency: 2,
-            ledger_log_level: Level::Info,
+            ledger_log_level: Level::Debug,
             autostart: true,
             data_dir_root: None,
             retry_config: RetryConfig::default(),
@@ -273,7 +272,6 @@ struct BareComponents {
     #[allow(dead_code)]
     vote: Arc<Vote>,
     mirror: Arc<ClusterView>,
-    ledger_slot: Arc<LedgerSlot>,
 }
 
 struct NodeSlot {
@@ -283,9 +281,10 @@ struct NodeSlot {
     /// `config.ledger.storage.data_dir` but kept as a `PathBuf` for
     /// ergonomic test access.
     data_dir: PathBuf,
-    // Cluster/Standalone-mode bring-up state.
+    // Cluster/Standalone-mode bring-up state. `Some` once `start_node`
+    // has built and run the node; dropping it triggers cooperative
+    // shutdown via `ClusterNode::Drop`.
     node: Option<ClusterNode>,
-    handles: Option<Handles>,
     // Bare-mode bring-up state.
     bare: Option<BareComponents>,
 }
@@ -440,7 +439,6 @@ impl ClusterTestingControl {
                 config: cfg,
                 data_dir,
                 node: None,
-                handles: None,
                 bare: None,
             });
         }
@@ -486,7 +484,7 @@ impl ClusterTestingControl {
         let urls: Vec<String> = self
             .slots
             .iter()
-            .filter(|s| s.handles.is_some() && s.addr.client_port != 0)
+            .filter(|s| s.node.is_some() && s.addr.client_port != 0)
             .map(|s| format!("http://127.0.0.1:{}", s.addr.client_port))
             .collect();
         if urls.is_empty() {
@@ -506,7 +504,7 @@ impl ClusterTestingControl {
     /// (`ClusterNode::new`), runs (`ClusterNode::run`) the node, and
     /// waits for the gRPC servers to bind so the slot is immediately
     /// usable on return. In Bare mode it constructs `Ledger`/`Term`/
-    /// `Vote`/`ClusterMirror`/`LedgerSlot`.
+    /// `Vote`/`ClusterView`.
     /// Idempotent.
     pub async fn start_node(&mut self, i: usize) -> Result<(), ClusterTestingError> {
         match self.mode {
@@ -514,8 +512,17 @@ impl ClusterTestingControl {
                 self.bare_build(i, role)?;
             }
             _ => {
-                self.build_node(i)?;
-                self.run_node(i).await?;
+                {
+                    let slot = self.slot_mut(i)?;
+                    if slot.node.is_none() {
+                        let mut node = ClusterNode::new(slot.config.clone())
+                            .map_err(ClusterTestingError::Build)?;
+                        node.start()
+                            .map_err(|e| ClusterTestingError::Run(format!("{e}")))?;
+                        slot.node = Some(node);
+                    }
+                }
+                *self.cached_leader_idx.lock().await = None;
                 self.wait_for_bind(i, Duration::from_secs(5)).await?;
                 // Refresh the embedded cluster client now that this
                 // slot is bound — covers the `autostart = false` flow
@@ -527,32 +534,29 @@ impl ClusterTestingControl {
         Ok(())
     }
 
-    /// Aborts node `i`'s spawned tasks (Cluster/Standalone), awaits
-    /// their join handles so the runtime drives teardown to
-    /// completion, and waits for the OS to release the bound ports
-    /// before returning. Safe to call on already-stopped slots.
+    /// Shut down node `i`'s spawned threads (Cluster/Standalone) by
+    /// dropping its `ClusterNode` — which cancels the cancellation
+    /// token and joins all spawned threads — and waits for the OS to
+    /// release the bound ports before returning. Safe to call on
+    /// already-stopped slots.
     ///
-    /// The shutdown + port-release waits are bounded so a stuck task
-    /// can't wedge the test harness. If a port doesn't release in
-    /// time we log and continue rather than fail the call — the
-    /// caller likely doesn't care about that specific port (it's
-    /// either restarting on a new free port via `start_all`, or it's
-    /// done with this slot for the rest of the test).
+    /// Port-release waits are bounded so a stuck task can't wedge the
+    /// test harness. If a port doesn't release in time we log and
+    /// continue rather than fail the call — the caller likely doesn't
+    /// care about that specific port (it's either restarting on a new
+    /// free port via `start_all`, or it's done with this slot).
     pub async fn stop_node(&mut self, i: usize) -> Result<(), ClusterTestingError> {
-        let (handles_opt, addr) = {
+        let (node_opt, addr) = {
             let slot = self.slot_mut(i)?;
-            let h = slot.handles.take();
-            slot.node = None;
+            let n = slot.node.take();
             slot.bare = None;
-            (h, slot.addr.clone())
+            (n, slot.addr.clone())
         };
 
-        if let Some(h) = handles_opt {
-            // Dropping `h` triggers cooperative teardown via the
-            // `Drop` impls on `StandaloneHandles` / `SupervisorHandles`.
-            // The drop is bounded internally by `drain_in_drop`'s
-            // 5-second timeout, so a wedged task can't hang us.
-            drop(h);
+        if let Some(n) = node_opt {
+            // Dropping the `ClusterNode` cancels its `CancellationToken`
+            // and joins every spawned thread (`ClusterNode::Drop`).
+            drop(n);
             if addr.client_port != 0
                 && let Err(e) = wait_for_tcp_release(addr.client_port, Duration::from_secs(2)).await
             {
@@ -590,60 +594,6 @@ impl ClusterTestingControl {
         }
     }
 
-    // ── Pre-run access (Cluster/Standalone) ─────────────────────────────
-
-    /// Construct the `ClusterNode` for slot `i` (which builds and
-    /// starts the underlying `Ledger`) but do not call `run()` yet.
-    /// Cluster/Standalone modes only — errors with
-    /// [`ClusterTestingError::NotInBareMode`] in Bare mode.
-    pub fn build_node(&mut self, i: usize) -> Result<(), ClusterTestingError> {
-        if matches!(self.mode, ClusterTestingMode::Bare { .. }) {
-            return Err(ClusterTestingError::NotInBareMode { op: "build_node" });
-        }
-        let slot = self.slot_mut(i)?;
-        if slot.node.is_some() {
-            return Ok(());
-        }
-        let node = ClusterNode::new(slot.config.clone()).map_err(ClusterTestingError::Build)?;
-        slot.node = Some(node);
-        Ok(())
-    }
-
-    /// `Arc<Ledger>` of a node that has been built but possibly not
-    /// yet `run()`. Useful for seeding the ledger between `new` and
-    /// `run` (see `divergence_reseed_test`).
-    pub fn pre_run_ledger(&self, i: usize) -> Result<Arc<Ledger>, ClusterTestingError> {
-        let slot = self.slot(i)?;
-        let node = slot
-            .node
-            .as_ref()
-            .ok_or(ClusterTestingError::NotStarted { idx: i })?;
-        Ok(node.ledger())
-    }
-
-    /// Call `node.run()` on a slot already built via
-    /// [`build_node`] (or [`start_node`]). Errors if the slot was
-    /// never built. Cluster/Standalone modes only.
-    pub async fn run_node(&mut self, i: usize) -> Result<(), ClusterTestingError> {
-        if matches!(self.mode, ClusterTestingMode::Bare { .. }) {
-            return Err(ClusterTestingError::NotInBareMode { op: "run_node" });
-        }
-        let slot = self.slot_mut(i)?;
-        if slot.handles.is_some() {
-            return Ok(());
-        }
-        let node = slot
-            .node
-            .as_ref()
-            .ok_or(ClusterTestingError::NotStarted { idx: i })?;
-        let handles = node
-            .run()
-            .map_err(|e| ClusterTestingError::Run(format!("{e}")))?;
-        slot.handles = Some(handles);
-        *self.cached_leader_idx.lock().await = None;
-        Ok(())
-    }
-
     // ── Bare-mode bring-up (internal) ────────────────────────────────────
 
     fn bare_build(&mut self, i: usize, role: Role) -> Result<(), ClusterTestingError> {
@@ -660,16 +610,14 @@ impl ClusterTestingControl {
 
         let term = Arc::new(Term::open_in_dir(&dir_str).map_err(ClusterTestingError::Build)?);
         let vote = Arc::new(Vote::open_in_dir(&dir_str).map_err(ClusterTestingError::Build)?);
-        let mirror = ClusterView::new();
-        mirror.set_role_for_standalone(role);
-        let ledger_slot = Arc::new(LedgerSlot::new(ledger.clone()));
+        let mirror = ClusterView::new(slot.addr.node_id, ledger.clone());
+        mirror.testing_context().set_role_for_standalone(role);
 
         slot.bare = Some(BareComponents {
             ledger,
             term,
             vote,
             mirror,
-            ledger_slot,
         });
         Ok(())
     }
@@ -752,8 +700,8 @@ impl ClusterTestingControl {
     pub fn ledger_handler(&self, i: usize) -> Result<LedgerHandler, ClusterTestingError> {
         let bare = self.bare(i)?;
         Ok(LedgerHandler::new(
-            bare.ledger_slot.clone(),
-            bare.mirror.clone(),
+            bare.ledger.clone(),
+            bare.mirror.ledger_handler_context(),
             bare.term.clone(),
             bare.vote.clone(),
         ))
@@ -761,13 +709,6 @@ impl ClusterTestingControl {
 
     pub fn index_of(&self, node_id: u64) -> Option<usize> {
         self.slots.iter().position(|s| s.addr.node_id == node_id)
-    }
-
-    pub fn handles(&self, i: usize) -> Result<&Handles, ClusterTestingError> {
-        let slot = self.slot(i)?;
-        slot.handles
-            .as_ref()
-            .ok_or(ClusterTestingError::NotStarted { idx: i })
     }
 
     /// **Internal-only** accessor for the embedded `ClusterClient`.
@@ -806,7 +747,7 @@ impl ClusterTestingControl {
         loop {
             let mut leaders: Vec<usize> = Vec::new();
             for (i, slot) in self.slots.iter().enumerate() {
-                if slot.handles.is_none() {
+                if slot.node.is_none() {
                     continue;
                 }
                 if let Some(nproto::NodeRole::Leader) = ping_role(slot.addr.node_port).await {
@@ -966,12 +907,11 @@ impl ClusterTestingControl {
                 let compute = b.ledger.last_compute_id();
                 let commit = b.ledger.last_commit_id();
                 let snapshot = b.ledger.last_snapshot_id();
-                cluster_commit = cluster_commit.max(b.mirror.cluster_commit_index());
                 info!(
                     "{:<8} {:<26} {:<14} {:<13} {:<14}",
                     node_id, url, compute, commit, snapshot
                 );
-            } else if slot.handles.is_some() {
+            } else if slot.node.is_some() {
                 match self.client().node(i).get_pipeline_index().await {
                     Ok(pi) => {
                         cluster_commit = cluster_commit.max(pi.cluster_commit);
@@ -1663,7 +1603,7 @@ impl ClusterTestingControl {
         timeout: Duration,
     ) -> Result<(), ClusterTestingError> {
         let slot = self.slot(i)?;
-        if slot.handles.is_none() {
+        if slot.node.is_none() {
             return Err(ClusterTestingError::NotStarted { idx: i });
         }
         wait_for_tcp(format!("127.0.0.1:{}", slot.addr.client_port), timeout).await?;
@@ -1674,7 +1614,7 @@ impl ClusterTestingControl {
         // so `client()` reflects the new node. Covers both the
         // `start()`-internal autostart loop and the
         // `autostart = false` flow where tests bring nodes up
-        // manually via `build_node` + `run_node` + `wait_for_bind`.
+        // manually via `start_node` + `wait_for_bind`.
         self.rebuild_cluster_client().await?;
         Ok(())
     }
@@ -1683,7 +1623,7 @@ impl ClusterTestingControl {
 
     async fn wait_for_all_tcp(&self, timeout: Duration) -> Result<(), ClusterTestingError> {
         for slot in &self.slots {
-            if slot.handles.is_none() {
+            if slot.node.is_none() {
                 continue;
             }
             wait_for_tcp(format!("127.0.0.1:{}", slot.addr.client_port), timeout).await?;
@@ -1695,7 +1635,7 @@ impl ClusterTestingControl {
     }
 
     fn slot_started(&self, slot: &NodeSlot) -> bool {
-        slot.handles.is_some() || slot.bare.is_some()
+        slot.node.is_some() || slot.bare.is_some()
     }
 
     fn slot(&self, i: usize) -> Result<&NodeSlot, ClusterTestingError> {
@@ -1733,12 +1673,11 @@ impl ClusterTestingControl {
 
 impl Drop for ClusterTestingControl {
     fn drop(&mut self) {
-        // Drop slots (and their nested `ClusterNode` / `Ledger` /
-        // `Handles`) before removing the temp dir so the cooperative
-        // teardown finishes flushing to disk while the data dir is
-        // still there. Each `slot.handles: Option<Handles>` runs its
-        // own RAII shutdown via `StandaloneHandles::Drop` /
-        // `SupervisorHandles::Drop`, so we don't manually abort.
+        // Drop slots (and their nested `ClusterNode`s) before removing
+        // the temp dir so the cooperative teardown finishes flushing to
+        // disk while the data dir is still there. Each `ClusterNode`
+        // runs its own RAII shutdown in `ClusterNode::Drop` — cancels
+        // its cancellation token and joins every spawned thread.
         self.cluster_client = None;
         self.slots.clear();
         if self.harness_owns_root_dir {

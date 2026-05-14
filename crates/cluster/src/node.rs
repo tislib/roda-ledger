@@ -4,39 +4,46 @@ use crate::cluster_view::{
 use crate::config::Config;
 use crate::consensus::Consensus;
 use crate::durable::DurablePersistence;
-use crate::lifecycle::{spawn_local_thread, spawn_tokio_thread};
 use crate::node_handler::NodeHandler;
+use crate::replication::Replication;
 use crate::{LedgerHandler, Term, Vote};
 use ledger::ledger::Ledger;
 use proto::ledger::ledger_server::LedgerServer;
 use proto::node::node_server::NodeServer;
 use raft::{RaftConfig, RaftNode};
 use spdlog::{debug, error};
+use std::error::Error;
 use std::process::exit;
 use std::sync::Arc;
+use std::thread;
 use std::thread::JoinHandle;
+use tokio::runtime;
+use tokio::task::LocalSet;
 use tokio_util::sync::CancellationToken;
 use tonic::transport::Server as TonicServer;
-use crate::replication::Replication;
 
 pub struct ClusterNode {
     config: Config,
     ledger: Arc<Ledger>,
-    durable: Arc<DurablePersistence>,
 
     // shutdown handling
     cancellation_token: CancellationToken,
     handles: Vec<JoinHandle<()>>,
+    cluster_view: Arc<ClusterView>,
+    pub durable: Arc<DurablePersistence>,
 }
 
 impl ClusterNode {
     /// Build (and start) the embedded Ledger and open the durable
     /// term + vote logs under `ledger.storage.data_dir`. The gRPC
     /// server(s) and the raft loop are launched by
-    /// [`ClusterNode::run`].
+    /// [`ClusterNode::start`].
     pub fn new(config: Config) -> std::io::Result<Self> {
         let mut ledger = Ledger::new(config.ledger.clone());
         ledger.start()?;
+        let self_id = config.cluster.as_ref().map(|c| c.node.node_id).unwrap_or(0);
+        let ledger = Arc::new(ledger);
+
         let durable = Arc::new(DurablePersistence::open(&config.ledger.storage.data_dir)?);
         debug!(
             "cluster::new: opened durable persistence (term={}, voted_for={:?}, clustered={})",
@@ -44,9 +51,12 @@ impl ClusterNode {
             durable.vote.get_voted_for(),
             config.is_clustered()
         );
+
+        let cluster_view = ClusterView::new(self_id, ledger.clone());
         Ok(Self {
             config,
-            ledger: Arc::new(ledger),
+            ledger,
+            cluster_view,
             durable,
             cancellation_token: Default::default(),
             handles: vec![],
@@ -61,11 +71,11 @@ impl ClusterNode {
     }
 
     /// Dispatch to the standalone or clustered bring-up.
-    pub fn run(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub fn start(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         if self.config.is_clustered() {
-            self.run_clustered()?;
+            self.start_clustered()?;
         } else {
-            self.run_standalone()?;
+            self.start_standalone()?;
         }
         Ok(())
     }
@@ -77,93 +87,152 @@ impl ClusterNode {
     /// its own OS thread + dedicated `current_thread` tokio runtime
     /// (matches the clustered shape so single-node and clustered code
     /// paths share the same isolation model).
-    fn run_standalone(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    fn start_standalone(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
         todo!("standalone bring-up");
     }
 
-    fn run_clustered(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        // init
-        let cluster = self
-            .config
+    fn start_clustered(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
+        self.start_server()?;
+        self.start_consensus()?;
+        self.start_replication()?;
+        Ok(())
+    }
+
+    fn start_replication(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
+        // setup replication
+        let ledger = self.ledger.clone();
+        let replication_handler = self.cluster_view.replication_context();
+        let cancellation_token = self.cancellation_token.clone();
+        let config = Arc::new(self.config.clone());
+
+        let handle = thread::Builder::new()
+            .name("replication".into())
+            .spawn(move || {
+                let rt = runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .thread_name("replication")
+                    .build()
+                    .expect("build dedicated replication runtime");
+                rt.block_on(async {
+                    let local = LocalSet::new();
+                    local.spawn_local(async {
+                        let replication = Replication::new(ledger, config, replication_handler);
+                        replication.run(cancellation_token).await;
+                    });
+                    local.await;
+                });
+            })?;
+
+        self.handles.push(handle);
+        Ok(())
+    }
+
+    fn start_consensus(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
+        // setup consensus
+        let config = self.config.clone();
+        let cluster = config
             .cluster
             .as_ref()
             .expect("run_clustered requires a clustered config");
 
-        let node_addr = cluster.node.socket_addr()?;
         let self_id = cluster.node.node_id;
-        let peer_ids: Vec<u64> = cluster.peers.iter().map(|p| p.peer_id).collect();
-        let cluster_view = ClusterView::new(self_id, self.ledger.clone());
+        let ledger = self.ledger.clone();
+        let consensus_handler = self.cluster_view.consensus_context();
+        let cancellation_token = self.cancellation_token.clone();
+        let config = self.config.clone();
+        let self_id = self_id;
 
-        // prepare raft node
-        let raft_cfg = RaftConfig::default();
-        let seed = seed_for(self_id);
         let persistence = DurablePersistence {
             term: self.durable.term.clone(),
             vote: self.durable.vote.clone(),
         };
+        let raft_cfg = RaftConfig::default();
+        let seed = seed_for(self_id);
+        let peer_ids: Vec<u64> = cluster.peers.iter().map(|p| p.peer_id).collect();
+        let node = RaftNode::new(self_id, peer_ids, persistence, raft_cfg, seed);
 
-        // setup grpc server handlers
+        let handle = thread::Builder::new()
+            .name("replication".into())
+            .spawn(move || {
+                let rt = runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .thread_name("replication")
+                    .build()
+                    .expect("build dedicated replication runtime");
+                rt.block_on(async {
+                    // prepare raft node
+                    let local = LocalSet::new();
+                    local.spawn_local(async {
+                        let consensus = Consensus::new(ledger, config, node, consensus_handler);
+                        consensus.run(cancellation_token).await;
+                    });
+                    local.await;
+                });
+            })?;
+
+        self.handles.push(handle);
+        Ok(())
+    }
+
+    fn start_server(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
         let config = Arc::new(self.config.clone());
         let ledger = self.ledger.clone();
-        let ledger_handler_context = cluster_view.ledger_handler_context();
+        let ledger_handler_context = self.cluster_view.ledger_handler_context();
         let cancellation_token = self.cancellation_token.clone();
         let term = self.durable.term.clone();
         let vote = self.durable.vote.clone();
-        let ledger_handler_thread_handle = spawn_tokio_thread("ledger-grpc", async move {
-            let client_server = ClusterNode::run_ledger_server(
-                config,
-                ledger,
-                ledger_handler_context,
-                cancellation_token,
-                term,
-                vote,
-            );
-            if let Err(e) = client_server.await {
-                error!("ledger gRPC server exited: {}", e);
-                exit(1);
-            }
-        })?;
+        let handle = thread::Builder::new()
+            .name("ledger-grpc".into())
+            .spawn(move || {
+                let rt = runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .thread_name("ledger-grpc")
+                    .build()
+                    .expect("build dedicated gRPC runtime");
+                rt.block_on(async {
+                    let client_server = ClusterNode::run_ledger_server(
+                        config,
+                        ledger,
+                        ledger_handler_context,
+                        cancellation_token,
+                        term,
+                        vote,
+                    );
+                    if let Err(e) = client_server.await {
+                        error!("ledger gRPC server exited: {}", e);
+                        exit(1);
+                    }
+                });
+            })?;
+        self.handles.push(handle);
+
         let config = Arc::new(self.config.clone());
         let ledger = self.ledger.clone();
-        let node_handler_context = cluster_view.node_handler_context();
+        let node_handler_context = self.cluster_view.node_handler_context();
         let cancellation_token = self.cancellation_token.clone();
-        let node_handler_thread_handle = spawn_tokio_thread("node-grpc", async move {
-            let node_server = ClusterNode::run_node_server(
-                config,
-                ledger,
-                node_handler_context,
-                cancellation_token,
-            );
-            if let Err(e) = node_server.await {
-                error!("node gRPC server exited: {}", e);
-                exit(1);
-            }
-        })?;
 
-        // setup consensus
-        let ledger = self.ledger.clone();
-        let consensus_handler = cluster_view.consensus_context();
-        let cancellation_token = self.cancellation_token.clone();
-        let config = self.config.clone();
-        let consensus_thread_handle = spawn_tokio_thread("consensus", async move {
-            let node = RaftNode::new(self_id, peer_ids, persistence, raft_cfg, seed);
-            let consensus = Consensus::new(ledger, config, node, consensus_handler);
-            consensus.run(cancellation_token).await;
-        })?;
-
-        // setup replication
-        let ledger = self.ledger.clone();
-        let replication_handler = cluster_view.replication_context();
-        let cancellation_token = self.cancellation_token.clone();
-        let replication_thread_handle = spawn_tokio_thread("replication", async move {
-            let consensus = Replication::new(ledger, replication_handler);
-            consensus.run(cancellation_token).await;
-        })?;
-
-        self.handles.push(ledger_handler_thread_handle);
-        self.handles.push(node_handler_thread_handle);
-        self.handles.push(consensus_thread_handle);
-        self.handles.push(replication_thread_handle);
+        let handle = thread::Builder::new()
+            .name("node-grpc".into())
+            .spawn(move || {
+                let rt = runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .thread_name("node-grpc")
+                    .build()
+                    .expect("build dedicated gRPC runtime");
+                rt.block_on(async {
+                    let node_server = ClusterNode::run_node_server(
+                        config,
+                        ledger,
+                        node_handler_context,
+                        cancellation_token,
+                    );
+                    if let Err(e) = node_server.await {
+                        error!("node gRPC server exited: {}", e);
+                        exit(1);
+                    }
+                });
+            })?;
+        self.handles.push(handle);
 
         Ok(())
     }
@@ -206,7 +275,8 @@ impl ClusterNode {
         node_handler_context: ClusterViewNodeHandlerContext,
         cancellation_token: CancellationToken,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let addr = config.server.socket_addr()?;
+        let cluster = config.cluster.as_ref().unwrap();
+        let addr = cluster.node.socket_addr()?;
 
         let handler = NodeHandler::new(ledger, node_handler_context);
 

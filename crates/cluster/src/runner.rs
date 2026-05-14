@@ -22,7 +22,7 @@ pub fn run(config_path: &Path) -> Result<(), Box<dyn std::error::Error + Send + 
     );
 
     let mut cluster = ClusterNode::new(cfg)?;
-    cluster.run()?;
+    cluster.start()?;
 
     // Signal-handling needs a tokio runtime; the cluster itself runs
     // entirely on its own dedicated OS threads with private runtimes,
