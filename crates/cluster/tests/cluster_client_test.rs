@@ -71,10 +71,20 @@ async fn cluster_client_routes_writes_to_leader_and_reads_round_robin() {
     // consistent on every node, we wait for each follower's
     // snapshot_index to reach our tx_id first.
     for i in 0..ctl.len() {
-        let ledger = ctl.ledger(i).expect("ledger");
-        ctl.wait_for_snapshot_id(&ledger, target_tx, Duration::from_secs(15))
-            .await
-            .expect("follower snapshot");
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let pi = ctl.pipeline_index_on(i).await.expect("pipeline_index");
+            if pi.snapshot >= target_tx {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                panic!(
+                    "slot {} snapshot {} stuck below target {}",
+                    i, pi.snapshot, target_tx
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     // Round-robin reads — every node now has the deposit applied, so

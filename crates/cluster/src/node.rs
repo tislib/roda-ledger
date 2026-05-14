@@ -45,6 +45,7 @@ impl ClusterNode {
         self.start_grpc_server()?;
         self.start_node_server()?;
         self.start_consensus()?;
+        self.start_replication()?;
 
         Ok(self)
     }
@@ -124,6 +125,30 @@ impl ClusterNode {
                 rt.block_on(async {
                     if let Err(e) = consensus.run_loop(cancellation_token).await {
                         error!("consensus loop exited: {}", e);
+                        exit(1);
+                    }
+                });
+            })
+            .map_err(|e| format!("{}", e))?;
+        self.handles.push(handle);
+
+        Ok(())
+    }
+
+    fn start_replication(&mut self) -> Result<(), String> {
+        let consensus = self.consensus.clone();
+        let cancellation_token = self.cancellation_token.clone();
+        let handle = thread::Builder::new()
+            .name("replication".into())
+            .spawn(move || {
+                let rt = runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .thread_name("replication")
+                    .build()
+                    .expect("build dedicated replication runtime");
+                rt.block_on(async {
+                    if let Err(e) = consensus.run_replication_loop(cancellation_token).await {
+                        error!("replication loop exited: {}", e);
                         exit(1);
                     }
                 });
