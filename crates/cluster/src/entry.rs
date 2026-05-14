@@ -5,7 +5,7 @@ use crate::node::ClusterNode;
 use spdlog::info;
 use std::path::Path;
 
-pub fn run(config_path: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn run(config_path: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cfg = Config::from_file(config_path).map_err(|e| {
         format!(
             "failed to load config from {}: {}",
@@ -21,26 +21,15 @@ pub fn run(config_path: &Path) -> Result<(), Box<dyn std::error::Error + Send + 
         config_path.display()
     );
 
-    let mut cluster = ClusterNode::new(cfg)?;
-    cluster.start()?;
+    let cluster = ClusterNode::new(cfg)?;
+    let handles = cluster.run().await?;
 
-    // Signal-handling needs a tokio runtime; the cluster itself runs
-    // entirely on its own dedicated OS threads with private runtimes,
-    // so this one is scoped narrowly to `block_on(shutdown_signal())`.
-    let signal_rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .thread_name("cluster-signal")
-        .build()?;
-    signal_rt.block_on(shutdown_signal());
-
+    shutdown_signal().await;
     info!("received shutdown signal, draining cluster");
-    drop(cluster);
+    drop(handles);
     Ok(())
 }
 
-/// Resolves when the process receives SIGINT (Ctrl+C) or SIGTERM
-/// (`docker stop`). Both are installed because PID-1 in a container
-/// gets no default signal handlers.
 async fn shutdown_signal() {
     let ctrl_c = async {
         tokio::signal::ctrl_c()

@@ -1,7 +1,6 @@
-use crate::cluster_view::{ClusterView, ClusterViewLedgerHandlerContext};
-use crate::durable::{Term, Vote};
+use crate::consensus::consensus::Consensus;
 use ::proto::ledger as proto;
-use ::proto::ledger::ledger_server::Ledger;
+use ledger::ledger::Ledger;
 use ledger::snapshot::{QueryKind, QueryRequest, QueryResponse};
 use ledger::transaction::Operation;
 use spdlog::{trace, warn};
@@ -12,28 +11,19 @@ use tokio::task::yield_now;
 use tonic::{Request, Response, Status};
 
 pub struct LedgerHandler {
-    ledger: Arc<ledger::ledger::Ledger>,
-    ctx: ClusterViewLedgerHandlerContext,
-    term: Arc<Term>,
-    vote: Arc<Vote>,
+    ledger: Arc<Ledger>,
+    consensus: Arc<Consensus>,
 }
 
 impl LedgerHandler {
-    /// Construct a role-aware handler. Writability is decided at every
-    /// RPC by reading `mirror.is_leader()`.
-    pub fn new(
-        ledger: Arc<ledger::ledger::Ledger>,
-        ctx: ClusterViewLedgerHandlerContext,
-        term: Arc<Term>,
-        vote: Arc<Vote>,
-    ) -> Self {
-        Self { ledger, ctx, term, vote }
+    pub fn new(ledger: Arc<Ledger>, consensus: Arc<Consensus>) -> Self {
+        Self { ledger, consensus }
     }
 
     /// Convenience — current term as observed by the raft driver.
     #[inline]
     fn current_term(&self) -> u64 {
-        self.ctx.current_term()
+        self.consensus.current_term()
     }
 
     /// Resolve the term that covered `tx_id`. Hot-path ring read falls
@@ -44,7 +34,7 @@ impl LedgerHandler {
     /// fallback for single-node mode or unknown tx ids, matching the
     /// proto's "no term context" meaning.
     fn term_for_tx(&self, tx_id: u64) -> (u64, u64) {
-        match self.term.get_term_at_tx(tx_id) {
+        match self.consensus.get_term_at_tx(tx_id) {
             Ok(Some(rec)) => (rec.term, rec.start_tx_id),
             Ok(None) => (0, 0),
             Err(e) => {
@@ -59,7 +49,7 @@ impl LedgerHandler {
     // `.map_err` at every call site for no benefit.
     #[allow(clippy::result_large_err)]
     fn ensure_writable(&self) -> Result<(), Status> {
-        if self.ctx.is_leader() {
+        if self.consensus.is_leader() {
             Ok(())
         } else {
             // Initializing / Follower / Candidate all reject writes
@@ -114,7 +104,7 @@ impl LedgerHandler {
 }
 
 #[tonic::async_trait]
-impl Ledger for LedgerHandler {
+impl proto::ledger_server::Ledger for LedgerHandler {
     async fn submit_operation(
         &self,
         request: Request<proto::SubmitOperationRequest>,
@@ -345,8 +335,8 @@ impl Ledger for LedgerHandler {
             commit_index: self.ledger.last_commit_id(),
             snapshot_index: self.ledger.last_snapshot_id(),
             term: self.current_term(),
-            cluster_commit_index: self.ctx.cluster_commit_index(),
-            is_leader: self.ctx.is_leader(),
+            cluster_commit_index: self.consensus.cluster_commit_index(),
+            is_leader: self.consensus.is_leader(),
         }))
     }
 
@@ -615,12 +605,12 @@ impl Ledger for LedgerHandler {
         // after the merge without re-scanning.
         let fetch = limit.saturating_add(1);
         let term_records = self
-            .term
-            .list_records(from_term, fetch)
+            .consensus
+            .list_term_records(from_term, fetch)
             .map_err(|e| Status::internal(format!("term log scan failed: {e}")))?;
         let vote_records = self
-            .vote
-            .list_records(from_term, fetch)
+            .consensus
+            .list_vote_records(from_term, fetch)
             .map_err(|e| Status::internal(format!("vote log scan failed: {e}")))?;
 
         let mut by_term: BTreeMap<u64, proto::TermInfo> = BTreeMap::new();
@@ -694,10 +684,11 @@ impl LedgerHandler {
 
         loop {
             iter += 1;
-            let compute = self.ledger.last_compute_id();
-            let commit = self.ledger.last_commit_id();
-            let snapshot = self.ledger.last_snapshot_id();
-            let cluster_commit = self.ctx.cluster_commit_index();
+            let ledger = &self.ledger;
+            let compute = ledger.last_compute_id();
+            let commit = ledger.last_commit_id();
+            let snapshot = ledger.last_snapshot_id();
+            let cluster_commit = self.consensus.cluster_commit_index();
             let reached = match level {
                 proto::WaitLevel::Computed => compute >= transaction_id,
                 proto::WaitLevel::Committed => commit >= transaction_id,

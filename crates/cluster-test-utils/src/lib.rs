@@ -26,8 +26,6 @@
 
 use ::proto::node::{self as nproto, node_client::NodeClient as ProtoNodeClient};
 use client::{ClusterClient, NodeClient, PipelineIndex, RetryConfig, SubmitResult};
-use cluster::Role;
-use cluster::cluster_view::ClusterView;
 use cluster::config::{ClusterNodeSection, ClusterSection, Config, PeerConfig, ServerSection};
 use cluster::durable::{Term, Vote};
 use cluster::ledger_handler::LedgerHandler;
@@ -610,7 +608,7 @@ impl ClusterTestingControl {
 
         let term = Arc::new(Term::open_in_dir(&dir_str).map_err(ClusterTestingError::Build)?);
         let vote = Arc::new(Vote::open_in_dir(&dir_str).map_err(ClusterTestingError::Build)?);
-        let mirror = ClusterView::new(slot.addr.node_id, ledger.clone());
+        let mirror = ClusterView::new(slot.addr.node_id);
         mirror.testing_context().set_role_for_standalone(role);
 
         slot.bare = Some(BareComponents {
