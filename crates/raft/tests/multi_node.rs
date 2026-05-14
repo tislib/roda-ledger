@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::Sim;
 use common::mem_persistence::MemPersistence;
 use raft::{
-    AppendEntriesDecision, AppendResult, LogEntryRange, NodeId, Persistence, RaftConfig, RaftNode,
+    HandshakeDecision, AppendResult, NodeId, Persistence, RaftConfig, RaftNode,
     RejectReason, RequestVote, Role,
 };
 
@@ -238,8 +238,6 @@ fn higher_term_in_append_reply_demotes_leader() {
             term: 99,
             reason: RejectReason::TermBehind,
             last_commit_id: 0,
-            conflict_term: 0,
-            conflict_index: 0,
         },
     );
     assert!(!leader_node.role().is_leader());
@@ -286,88 +284,47 @@ fn empty_follower_rejects_then_accepts_after_walk_back() {
     sim.assert_log_matching();
 }
 
-/// AppendEntries with `prev_log_tx_id=0` (start of log) is accepted
+/// Handshake with `prev_log_tx_id=0` (start of log) is accepted
 /// without a §5.3 check — that's the convention for the empty-log
-/// boundary. The success reply is parked until the driver
-/// acknowledges durability via `advance` + `Tick`.
+/// boundary.
 #[test]
 fn prev_log_tx_id_zero_skips_term_match_check() {
     let mut node = fresh_node(1, vec![1, 2]);
-    let decision = node.validate_append_entries_request(
+    let decision = node.validate_handshake(
         Instant::now(),
         2,
         5,
+        1, // term_first_tx_id
         0,
-        // prev_log_term=99 would fail the term check, but tx 0
-        // is the "start of log" sentinel — no check runs.
-        99,
-        LogEntryRange::new(1, 1, 5),
-        0,
+        99, // prev_log_term=99 ignored because prev_log_tx_id=0
     );
-    assert_eq!(
-        decision,
-        AppendEntriesDecision::Accept {
-            append: Some(LogEntryRange::new(1, 1, 5))
-        }
-    );
-    // Cluster acks durability via `advance`. Watermark now reflects
-    // the new state — what the driver stamps onto the success reply.
-    node.advance_commit_index(1);
+    assert_eq!(decision, HandshakeDecision::Accept);
+    // Driver applies durable entry and advances watermark.
+    node.advance_local_index(1);
     assert_eq!(node.commit_index(), 1);
 }
 
-/// Follower clamps `leader_commit` to its local log length: a leader
-/// telling it `leader_commit=10` while it only has up to tx 3
-/// advances `cluster_commit_index` to 3, not 10. The advance is
-/// emitted only after the driver durably appends the entries —
-/// `cluster_commit` cannot ride ahead of durability.
+/// Follower clamps the leader's claimed cluster commit to its own
+/// local commit watermark: a leader telling it `leader_commit=10`
+/// while it only has up to tx 3 advances `cluster_commit_index` to
+/// 3, not 10.
 #[test]
 fn leader_commit_clamp_to_local_log() {
     let mut node = fresh_node(1, vec![1, 2]);
-    let decision = node.validate_append_entries_request(
-        Instant::now(),
-        2,
-        1,
-        0,
-        0,
-        LogEntryRange::new(1, 3, 1),
-        10, // intentionally beyond the batch
-    );
-    assert_eq!(
-        decision,
-        AppendEntriesDecision::Accept {
-            append: Some(LogEntryRange::new(1, 3, 1))
-        }
-    );
-    // Cluster commit cannot advance before the entries are durable;
-    // `leader_commit` is parked in `pending_leader_commit`.
-    assert_eq!(node.cluster_commit_index(), 0);
-
-    // Cluster acks durability. `advance` drains
-    // `pending_leader_commit`, clamped at the new
-    // `local_commit_index = 3`.
-    node.advance_commit_index(3);
+    let decision = node.validate_handshake(Instant::now(), 2, 1, 1, 0, 0);
+    assert_eq!(decision, HandshakeDecision::Accept);
+    // Driver durably applies 3 entries, then advances cluster index
+    // from the leader's claim of 10 — clamped to local=3.
+    node.advance_local_index(3);
+    node.advance_cluster_index(10);
     assert_eq!(node.cluster_commit_index(), 3);
 }
 
-/// Empty AppendEntries (heartbeat) keeps the follower's election
-/// timer reset and replies success — no AppendLog actions.
-#[test]
-fn empty_append_entries_is_a_heartbeat() {
-    let mut node = fresh_node(1, vec![1, 2]);
-    let decision =
-        node.validate_append_entries_request(Instant::now(), 2, 1, 0, 0, LogEntryRange::empty(), 0);
-    // Heartbeat: Accept with no entries to append; cluster builds
-    // the success reply from `current_term()` / watermark getters.
-    assert_eq!(decision, AppendEntriesDecision::Accept { append: None });
-}
-
-/// AppendEntries from an old leader (lower term) is rejected with
-/// the receiver's higher term in the reply.
+/// Handshake from an old leader (lower term) is rejected with
+/// `TermBehind`.
 #[test]
 fn append_entries_from_old_leader_is_rejected() {
     let mut node = fresh_node(1, vec![1, 2, 3]);
-    // Force the node up to term 5 via observing a higher term.
     let _ = node.election().handle_request_vote(
         Instant::now(),
         RequestVote {
@@ -378,19 +335,14 @@ fn append_entries_from_old_leader_is_rejected() {
         },
     );
     assert_eq!(node.current_term(), 5);
-    // Now an old leader at term 3 sends AE — must be refused.
-    let decision =
-        node.validate_append_entries_request(Instant::now(), 3, 3, 0, 0, LogEntryRange::empty(), 0);
+    let decision = node.validate_handshake(Instant::now(), 3, 3, 0, 0, 0);
     assert_eq!(
         decision,
-        AppendEntriesDecision::Reject {
+        HandshakeDecision::Reject {
             reason: RejectReason::TermBehind,
             truncate_after: None,
-            conflict_term: 0,
-            conflict_index: 0,
         }
     );
-    // The cluster stamps the reply's `term` from `current_term()`.
     assert_eq!(node.current_term(), 5);
 }
 
@@ -443,7 +395,7 @@ fn cluster_commit_query_reflects_advance() {
     // cluster_commit immediately. The driver polls
     // `cluster_commit_index()` to observe the change (no dedicated
     // action; ADR-0017 §"Driver call pattern").
-    node.advance_commit_index(7);
+    node.advance_local_index(7);
     assert!(node.cluster_commit_index() >= 7);
 }
 
@@ -469,7 +421,7 @@ fn vote_denied_when_candidate_last_term_below_ours() {
         0,
     );
     let mut node = RaftNode::new(1, vec![1, 2], persistence, RaftConfig::default(), 42);
-    node.advance_commit_index(3);
+    node.advance_local_index(3);
 
     let reply = node.election().handle_request_vote(
         Instant::now(),
@@ -501,7 +453,7 @@ fn vote_denied_when_same_last_term_but_lower_last_tx_id() {
         0,
     );
     let mut node = RaftNode::new(1, vec![1, 2], persistence, RaftConfig::default(), 42);
-    node.advance_commit_index(10);
+    node.advance_local_index(10);
 
     let reply = node.election().handle_request_vote(
         Instant::now(),
@@ -533,7 +485,7 @@ fn vote_granted_when_candidate_last_term_above_ours() {
         0,
     );
     let mut node = RaftNode::new(1, vec![1, 2], persistence, RaftConfig::default(), 42);
-    node.advance_commit_index(10);
+    node.advance_local_index(10);
 
     let reply = node.election().handle_request_vote(
         Instant::now(),
@@ -627,16 +579,13 @@ fn heartbeat_propagates_leader_commit_advance() {
         0,
     );
     let mut node = RaftNode::new(1, vec![1, 2], persistence, RaftConfig::default(), 42);
-    node.advance_commit_index(3);
+    node.advance_local_index(3);
     assert_eq!(node.cluster_commit_index(), 0);
 
-    // Heartbeat at term 1 with leader_commit=2.
-    let decision =
-        node.validate_append_entries_request(Instant::now(), 2, 1, 3, 1, LogEntryRange::empty(), 2);
-    // Heartbeat: Accept with no entries.
-    assert_eq!(decision, AppendEntriesDecision::Accept { append: None });
-    // The advance is observable via the getter (no dedicated
-    // action — ADR-0017 §"Driver call pattern").
+    // Handshake at term 1; driver then advances cluster commit to 2.
+    let decision = node.validate_handshake(Instant::now(), 2, 1, 0, 3, 1);
+    assert_eq!(decision, HandshakeDecision::Accept);
+    node.advance_cluster_index(2);
     assert_eq!(node.cluster_commit_index(), 2);
 }
 
@@ -657,19 +606,12 @@ fn heartbeat_leader_commit_clamps_to_local_commit() {
     );
     let mut node = RaftNode::new(1, vec![1, 2], persistence, RaftConfig::default(), 42);
     // Three entries committed locally.
-    node.advance_commit_index(3);
+    node.advance_local_index(3);
 
-    // Heartbeat with leader_commit=10 (intentionally above our
-    // commit). Cluster commit advances only to local_commit_index=3.
-    let _ = node.validate_append_entries_request(
-        Instant::now(),
-        2,
-        1,
-        3,
-        1,
-        LogEntryRange::empty(),
-        10,
-    );
+    // Handshake; driver claims leader_commit=10 (intentionally above
+    // our local commit). advance_cluster_index clamps to local=3.
+    let _ = node.validate_handshake(Instant::now(), 2, 1, 0, 3, 1);
+    node.advance_cluster_index(10);
     assert_eq!(
         node.cluster_commit_index(),
         3,
@@ -693,7 +635,7 @@ fn local_commit_index_survives_election_loss() {
     let mut node = RaftNode::new(1, vec![1, 2, 3], persistence, RaftConfig::default(), 42);
     let t0 = Instant::now();
     // Hydrate the commit watermark before any election runs.
-    node.advance_commit_index(3);
+    node.advance_local_index(3);
     // First Tick lazy-arms; second Tick expires → Candidate.
     common::drive_tick(&mut node, t0);
     common::drive_tick(&mut node, t0 + Duration::from_secs(60));
@@ -701,18 +643,9 @@ fn local_commit_index_survives_election_loss() {
     let term_now = node.current_term();
     assert_eq!(node.commit_index(), 3);
 
-    // Receive AE at a strictly higher term (a different node won
-    // the election). prev_log_tx_id = 0 sentinels the start-of-log
-    // check so we don't tangle with the §5.3 path here.
-    let _ = node.validate_append_entries_request(
-        t0 + Duration::from_secs(60),
-        2,
-        term_now + 1,
-        0,
-        0,
-        LogEntryRange::empty(),
-        0,
-    );
+    // Handshake at a strictly higher term (a different node won
+    // the election). prev_log_tx_id = 0 short-circuits the §5.3 check.
+    let _ = node.validate_handshake(t0 + Duration::from_secs(60), 2, term_now + 1, 0, 0, 0);
     assert!(matches!(node.role(), Role::Follower));
     // Survives the Candidate → Follower transition.
     assert_eq!(node.commit_index(), 3);
@@ -893,7 +826,7 @@ fn cluster_index_advance_on_replication() {
 
     // Leader commits 200 entries. Self-slot → 200; slots =
     // [200, 0, 0]; second-highest = 0 → no advance yet.
-    node.advance_commit_index(200);
+    node.advance_local_index(200);
     assert_eq!(node.commit_index(), 200);
     assert_eq!(node.cluster_commit_index(), 0);
 
@@ -936,8 +869,8 @@ fn cluster_commit_stuck_at_prior_term_boundary_after_promotion() {
     // leader_commit=0 (the prior leader never reached quorum). Driver
     // applies the entries to the ledger; cluster_commit stays at 0
     // because leader_commit was 0.
-    let _ = node.validate_append_entries_request(t0, 2, 1, 0, 0, LogEntryRange::new(1, 200, 1), 0);
-    node.advance_commit_index(200);
+    let _ = node.validate_handshake(t0, 2, 1, 1, 0, 0);
+    node.advance_local_index(200);
     assert_eq!(node.commit_index(), 200);
     assert_eq!(node.cluster_commit_index(), 0);
 

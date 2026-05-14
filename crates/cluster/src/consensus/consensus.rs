@@ -1,5 +1,6 @@
 use crate::config::Config;
 use crate::consensus::durable::DurablePersistence;
+use crate::consensus::replication_driver::ReplicationTask;
 use ledger::ledger::Ledger;
 use proto::node::{
     NodeRole, PingRequest, PingResponse, ReplicationFollowerMessage, ReplicationLeaderMessage,
@@ -10,14 +11,20 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use storage::{TermRecord, VoteRecord};
-use tokio_stream::wrappers::ReceiverStream;
-use tonic::{Status, Streaming};
+use tokio::sync::{mpsc, watch};
 
 pub struct Consensus {
     pub(super) ledger: Arc<Ledger>,
     pub(super) raft_node: Mutex<RaftNode<DurablePersistence>>,
     pub(super) durable: DurablePersistence,
     pub(super) config: Arc<Config>,
+
+    // replication driver
+    pub(super) replication_task_tx: mpsc::Sender<ReplicationTask>,
+    pub(super) replication_task_rx: Mutex<mpsc::Receiver<ReplicationTask>>,
+
+    // role watcher
+    pub(super) role_tx: watch::Sender<Role>,
 }
 
 impl Consensus {
@@ -47,12 +54,17 @@ impl Consensus {
             vote: durable.vote.clone(),
         };
         let node = RaftNode::new(self_id, peer_ids, persistence, raft_cfg, seed);
+        let (replication_task_tx, replication_task_rx) = mpsc::channel(100);
+        let (role_tx, _) = watch::channel(node.role());
 
         Ok(Consensus {
             ledger,
             durable,
             raft_node: Mutex::new(node),
             config: Arc::new(config),
+            replication_task_tx,
+            replication_task_rx: Mutex::new(replication_task_rx),
+            role_tx,
         })
     }
 
@@ -69,12 +81,17 @@ impl Consensus {
             vote: durable.vote.clone(),
         };
         let node = RaftNode::new(self_id, peer_ids, persistence, raft_cfg, seed);
+        let (replication_task_tx, replication_task_rx) = mpsc::channel(100);
+        let (role_tx, _) = watch::channel(node.role());
 
         Ok(Consensus {
             ledger,
             durable,
             raft_node: Mutex::new(node),
             config: Arc::new(config),
+            replication_task_tx,
+            replication_task_rx: Mutex::new(replication_task_rx),
+            role_tx,
         })
     }
 
@@ -90,10 +107,31 @@ impl Consensus {
             node.election()
                 .handle_request_vote(Instant::now(), raft_req)
         };
+        self.notify_role();
         RequestVoteResponse {
             term: result.term,
             vote_granted: result.granted,
         }
+    }
+
+    pub fn role_subscribe(&self) -> watch::Receiver<Role> {
+        self.role_tx.subscribe()
+    }
+
+    pub(super) fn notify_role(&self) {
+        let role = self
+            .raft_node
+            .lock()
+            .expect("raft mutex poisoned")
+            .role();
+        self.role_tx.send_if_modified(|cur| {
+            if *cur != role {
+                *cur = role;
+                true
+            } else {
+                false
+            }
+        });
     }
 
     pub fn ping(&self, req: PingRequest) -> PingResponse {
@@ -143,14 +181,6 @@ impl Consensus {
     pub fn list_vote_records(&self, from_term: u64, limit: usize) -> io::Result<Vec<VoteRecord>> {
         self.durable.vote.list_records(from_term, limit)
     }
-
-    pub async fn replication(
-        &self,
-        _inbound: Streaming<ReplicationLeaderMessage>,
-    ) -> ReceiverStream<Result<ReplicationFollowerMessage, Status>> {
-        todo!()
-    }
-
 }
 
 fn role_to_proto(role: Role) -> NodeRole {

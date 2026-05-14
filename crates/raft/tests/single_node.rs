@@ -57,7 +57,7 @@ fn single_node_leader_commits_own_writes_immediately() {
 
     // `advance` is silent; observe the cluster_commit advance via
     // the getter (ADR-0017 §"Driver call pattern").
-    node.advance_commit_index(5);
+    node.advance_local_index(5);
     assert_eq!(node.commit_index(), 5);
     assert_eq!(node.cluster_commit_index(), 5);
 }
@@ -114,9 +114,9 @@ fn advance_is_monotonic() {
     assert!(node.role().is_leader());
 
     // Commit monotonicity: regressed commit argument is ignored.
-    node.advance_commit_index(3);
+    node.advance_local_index(3);
     assert_eq!(node.commit_index(), 3);
-    node.advance_commit_index(1);
+    node.advance_local_index(1);
     assert_eq!(node.commit_index(), 3, "commit must not regress");
 }
 
@@ -127,7 +127,7 @@ fn advance_is_monotonic() {
 fn advance_updates_cluster_commit_on_leader_only() {
     // Initializing follower: cluster_commit must NOT advance.
     let mut follower = fresh(1, vec![1, 2, 3]);
-    follower.advance_commit_index(5);
+    follower.advance_local_index(5);
     assert_eq!(follower.commit_index(), 5);
     assert_eq!(
         follower.cluster_commit_index(),
@@ -142,7 +142,7 @@ fn advance_updates_cluster_commit_on_leader_only() {
     common::drive_tick(&mut leader, t0);
     common::drive_tick(&mut leader, t0 + Duration::from_secs(60));
     assert!(leader.role().is_leader());
-    leader.advance_commit_index(5);
+    leader.advance_local_index(5);
     assert_eq!(leader.cluster_commit_index(), 5);
 }
 
@@ -160,6 +160,6 @@ fn advance_returns_unit() {
 
     // The method is `() -> ()` — no actions returned. We assert on
     // the post-condition observable via getters.
-    node.advance_commit_index(5);
+    node.advance_local_index(5);
     assert_eq!(node.cluster_commit_index(), 5);
 }

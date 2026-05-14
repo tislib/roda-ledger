@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use common::Sim;
 use common::mem_persistence::MemPersistence;
 use raft::{
-    AppendEntriesDecision, AppendResult, LogEntryRange, NodeId, RaftConfig, RaftNode, RejectReason,
+    HandshakeDecision, AppendResult, NodeId, RaftConfig, RaftNode, RejectReason,
     Role,
 };
 
@@ -81,71 +81,43 @@ fn restart_does_not_bump_term() {
     assert_eq!(restarted.role(), Role::Initializing);
 }
 
-/// §5.3 walk-back: previously, on a `LogMismatch` reject the leader
-/// did not decrement `next_index`, so it retried the same range
-/// indefinitely. Verify the fix: `next_index` walks back one entry
-/// per reject until the agreement point is found.
+/// §5.3 walk-back: on a `LogMismatch` reject the leader decrements
+/// `next_index` for the peer (single-step under the simplified
+/// no-fast-backoff model). Verified via `peer(2).next_index()`.
 #[test]
 fn log_mismatch_decrements_next_index() {
-    // Construct a leader (single-node so we don't depend on peers).
-    let mut node = fresh_node(1, vec![1]);
+    let mut node = fresh_node(1, vec![1, 2]);
     let t0 = Instant::now();
     common::drive_tick(&mut node, t0);
     common::drive_tick(&mut node, t0 + Duration::from_secs(60));
+    common::deliver_vote_reply(&mut node, t0 + Duration::from_secs(60), 2, 1, true);
     assert!(node.role().is_leader());
 
-    // Pretend it has 5 entries in flight to a phantom peer 2 with
-    // next_index=6. We can't reach into LeaderState directly; instead,
-    // exercise the rejection path through the public step API.
-    //
-    // Simulate the leader having committed 3 entries:
     for tx in 1..=3 {
-        node.advance_commit_index(tx);
-        common::drive_tick(&mut node, t0 + Duration::from_secs(60 + tx));
+        node.advance_local_index(tx);
     }
 
-    // Inject 3 successive LogMismatch rejects from peer 2 — each
-    // pull from `Replication::get_append_range` should produce a
-    // strictly smaller `prev_log_tx_id`. (Single-node cluster has
-    // no real peer 2, so `peer(2)` returns None and the assertion
-    // is vacuous; the test stays here to pin the public surface
-    // against regressions.)
     let term = node.current_term();
-    let mut last_prev_log: Option<u64> = None;
+    let initial = node.replication().peer(2).unwrap().next_index();
+    let mut last_next: u64 = initial;
     for i in 0..3 {
         let now_reply = t0 + Duration::from_secs(70 + i);
-        if let Some(mut p) = node.replication().peer(2) {
-            p.append_result(
-                now_reply,
-                AppendResult::Reject {
-                    term,
-                    reason: RejectReason::LogMismatch,
-                    last_commit_id: 0,
-                    // Legacy-style (no hint) reject keeps the
-                    // §5.3 1-entry walk-back behavior the
-                    // regression asserts.
-                    conflict_term: 0,
-                    conflict_index: 0,
-                },
-            );
-        }
-        let now_pull = t0 + Duration::from_secs(80 + i);
-        if let Some(req) = node
-            .replication()
-            .peer(2)
-            .and_then(|mut p| p.get_append_range(now_pull))
-        {
-            let prev = req.prev_log_tx_id;
-            if let Some(p) = last_prev_log {
-                assert!(
-                    prev < p,
-                    "prev_log_tx_id should walk back ({} -> {})",
-                    p,
-                    prev
-                );
-            }
-            last_prev_log = Some(prev);
-        }
+        node.replication().peer(2).unwrap().append_result(
+            now_reply,
+            AppendResult::Reject {
+                term,
+                reason: RejectReason::LogMismatch,
+                last_commit_id: 0,
+            },
+        );
+        let next = node.replication().peer(2).unwrap().next_index();
+        assert!(
+            next < last_next || next == 1,
+            "next_index should walk back ({} -> {})",
+            last_next,
+            next
+        );
+        last_next = next;
     }
 }
 
@@ -161,39 +133,24 @@ fn term_log_truncates_with_entry_log() {
     // Drive entries 1..5 at term 1 into the follower. The cluster
     // acks durability via `advance`, which is what advances both
     // watermarks.
-    let _ = node.validate_append_entries_request(
-        Instant::now(),
-        2,
-        1,
-        0,
-        0,
-        LogEntryRange::new(1, 5, 1),
-        0,
-    );
-    // 5 entries committed. The §5.4 truncation guard forbids
-    // truncating below `cluster_commit_index`, which is still 0.
-    node.advance_commit_index(5);
+    let _ = node.validate_handshake(Instant::now(), 2, 1, 1, 0, 0);
+    node.advance_local_index(5);
     assert_eq!(node.commit_index(), 5);
 
-    // Now arrive an AppendEntries from a leader at term 2 with
-    // prev_log_tx_id=5, prev_log_term=2 — mismatch. The validate
-    // decision must surface `truncate_after = Some(4)` so the
-    // cluster knows to drop entries past 4 in BOTH the entry log
-    // (driver-side I/O) and the term log (synchronous through the
-    // trait, already done inside validate).
-    let decision =
-        node.validate_append_entries_request(Instant::now(), 2, 2, 5, 2, LogEntryRange::empty(), 0);
+    // Handshake from a leader at term 2 with prev_log_tx_id=5,
+    // prev_log_term=2 — mismatch. Decision must surface
+    // `truncate_after = Some(4)`; the term log is truncated
+    // synchronously inside validate_handshake.
+    let decision = node.validate_handshake(Instant::now(), 2, 2, 0, 5, 2);
     assert_eq!(
         decision,
-        AppendEntriesDecision::Reject {
+        HandshakeDecision::Reject {
             reason: RejectReason::LogMismatch,
             truncate_after: Some(4),
             // The fixture's term log has only one record (term=1
             // at start_tx_id=0 via the implicit term-init that
             // accompanies the AE accept above), so the hint
             // points back to the first conflicting term boundary.
-            conflict_term: 1,
-            conflict_index: 1,
         }
     );
 
@@ -262,19 +219,11 @@ fn figure_8_new_leader_does_not_commit_prior_term_entries_by_replica_count() {
     // Phase 1 — receive entries 1..=5 at term 1 from a leader
     // whose own commit watermark is still 0 (it crashed before
     // achieving majority on these entries).
-    let _ = node.validate_append_entries_request(
-        t0 + Duration::from_millis(10),
-        2,
-        1,
-        0,
-        0,
-        LogEntryRange::new(1, 5, 1),
-        0,
-    );
+    let _ = node.validate_handshake(t0 + Duration::from_millis(10), 2, 1, 1, 0, 0);
     // Cluster acks ledger-apply; cluster_commit stays at 0 because
     // leader_commit was 0. Models the §5.4.2 scenario: prior-term
     // entries present locally but not committed cluster-wide.
-    node.advance_commit_index(5);
+    node.advance_local_index(5);
     assert_eq!(node.commit_index(), 5, "entries applied to ledger");
     assert_eq!(
         node.cluster_commit_index(),

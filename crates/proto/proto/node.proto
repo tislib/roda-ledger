@@ -72,26 +72,45 @@ message InstallSnapshotResponse {
 
 message ReplicationLeaderMessage {
   oneof message {
-    ReplicationLeaderMessageWalUpdate wal_update = 1;
+    ReplicationLeaderMessageHandshake handshake = 1;
+    ReplicationLeaderMessageWalUpdate wal_update = 2;
+    ReplicationLeaderMessageHeartBeat heartbeat = 3;
   }
 }
 
 message ReplicationLeaderMessageWalUpdate {
   bytes wal_binary = 1;
-  uint64 local_commit_id = 2;
+  uint64 cluster_commit_id = 4;
+}
+
+message ReplicationLeaderMessageHeartBeat {
   uint64 cluster_commit_id = 4;
 }
 
 message ReplicationLeaderMessageHandshake {
+  // Authority
   uint64 leader_id = 1;
   uint64 leader_term = 2;
-  uint64 leader_term_first_tx_id = 3; // term first local committed tx id
-  uint64 leader_term_curr_tx_id = 4; // term last local committed tx id
+
+  // First tx_id of leader's current term — fed to follower's
+  // observe_term at handshake. 0 if no entries committed in this term yet.
+  uint64 leader_term_first_tx_id = 3;
+
+  // §5.3 Log Matching anchor.
+  // Leader sets prev_log_tx_id = local_commit_index,
+  //            prev_log_term  = term_at_tx(local_commit_index).
+  uint64 prev_log_tx_id = 4;
+  uint64 prev_log_term = 5;
+
+  // Leader's cluster_commit_index; follower mirrors it via
+  // advance_cluster_index (clamped to its own local_commit_index).
+  uint64 leader_commit = 6;
 }
 
 message ReplicationFollowerMessage {
   oneof message {
     ReplicationFollowerMessageHandshakeResponse handshake_response = 1;
+    ReplicationFollowerMessageIndexUpdate index_update = 2;
   }
 }
 
@@ -101,6 +120,10 @@ message ReplicationFollowerMessageHandshakeResponse {
   uint64 last_term_first_tx_id = 3; // term first local committed tx id
   uint64 last_term_curr_tx_id = 4; // term last local committed tx id
   uint32 reject_reason = 5;
+}
+
+message ReplicationFollowerMessageIndexUpdate {
+  uint64 local_commit_id = 4;
 }
 
 enum RejectReason {

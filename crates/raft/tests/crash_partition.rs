@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::Sim;
 use common::mem_persistence::MemPersistence;
-use raft::{LogEntryRange, NodeId, Persistence, RaftConfig, RaftNode, RequestVote, Role};
+use raft::{NodeId, Persistence, RaftConfig, RaftNode, RequestVote, Role};
 
 fn await_leader_in(sim: &mut Sim, ids: &[NodeId]) -> NodeId {
     let deadline = sim.clock() + Duration::from_secs(5);
@@ -305,7 +305,7 @@ fn restart_recovers_local_indexes_via_advance() {
     common::drive_tick(&mut node, t0);
     common::drive_tick(&mut node, t0 + Duration::from_secs(60));
     assert!(node.role().is_leader());
-    node.advance_commit_index(7);
+    node.advance_local_index(7);
     assert_eq!(node.commit_index(), 7);
 
     // Crash + restart preserves only the term/vote logs.
@@ -314,7 +314,7 @@ fn restart_recovers_local_indexes_via_advance() {
     assert_eq!(restarted.commit_index(), 0);
 
     // Driver hydrates from the durable ledger watermark.
-    restarted.advance_commit_index(7);
+    restarted.advance_local_index(7);
     assert_eq!(restarted.commit_index(), 7);
 }
 
@@ -338,18 +338,17 @@ fn leader_step_down_preserves_commit_index() {
     common::deliver_vote_reply(&mut node, t0 + Duration::from_secs(60), 2, term_now, true);
     assert!(node.role().is_leader(), "test setup: must be leader");
 
-    node.advance_commit_index(5);
+    node.advance_local_index(5);
     assert_eq!(node.commit_index(), 5);
 
     // Inbound RPC at a strictly higher term forces step-down.
-    let _ = node.validate_append_entries_request(
+    let _ = node.validate_handshake(
         t0 + Duration::from_secs(61),
         2,
         term_now + 1,
+        0,
         5,
         term_now,
-        LogEntryRange::empty(),
-        0,
     );
     assert!(matches!(node.role(), Role::Follower));
     // Survives the role transition.
