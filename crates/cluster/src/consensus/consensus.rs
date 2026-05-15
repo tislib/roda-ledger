@@ -89,7 +89,14 @@ impl Consensus {
             term: durable.term.clone(),
             vote: durable.vote.clone(),
         };
-        let node = RaftNode::new(self_id, peer_ids, persistence, raft_cfg, seed);
+        let mut node = RaftNode::new(self_id, peer_ids, persistence, raft_cfg, seed);
+        // Singleton has no other voters; drive the election to
+        // completion synchronously so the node is Leader at boot
+        // (otherwise client writes race the first election timeout).
+        let now = Instant::now();
+        node.election().tick(now);
+        node.election().start(now + std::time::Duration::from_secs(60));
+
         let (replication_input_tx, replication_input_rx) = mpsc::channel(64);
         let (role_tx, _) = watch::channel(node.role());
 

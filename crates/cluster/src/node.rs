@@ -43,9 +43,12 @@ impl ClusterNode {
 
     pub async fn run(mut self) -> Result<Self, String> {
         self.start_grpc_server()?;
-        self.start_node_server()?;
+        // Node gRPC and replication only run with a cluster section.
+        if self.config.cluster.is_some() {
+            self.start_node_server()?;
+            self.start_replication_driver()?;
+        }
         self.start_consensus()?;
-        self.start_replication_driver()?;
 
         Ok(self)
     }
