@@ -165,20 +165,24 @@ async fn wal_is_byte_exact_across_replicas() {
 
     // The harness's `deposit_and_wait` already retries through
     // `with_leader_retry` if the cached leader briefly stepped down.
+    let mut last_tx_id = 0u64;
     for ur in 1..=20u64 {
-        ctl.deposit_and_wait(ACCOUNT_A, AMOUNT, ur, WaitLevel::ClusterCommit)
+        let r = ctl
+            .deposit_and_wait(ACCOUNT_A, AMOUNT, ur, WaitLevel::ClusterCommit)
             .await
             .expect("deposit");
+        last_tx_id = r.tx_id;
     }
 
     let leader_idx = ctl.leader_index().await.unwrap();
 
-    // Wait for every follower to catch up at the WAL level.
+    // Wait for every follower to commit up to the leader's last tx_id
+    // (NewTerm consumes a tx_id, so this is > 20).
     for i in 0..ctl.len() {
         if i == leader_idx {
             continue;
         }
-        ctl.require_pipeline_commit_at_least(i, 20).await;
+        ctl.require_pipeline_commit_at_least(i, last_tx_id).await;
     }
 
     let leader_log = ctl

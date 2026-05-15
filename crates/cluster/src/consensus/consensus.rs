@@ -114,15 +114,17 @@ impl Consensus {
     pub(super) fn replication_leader_handshake_snapshot(
         &self,
         peer_id: NodeId,
+        anchor_override: Option<TxId>,
     ) -> HandshakeSnapshot {
         let mut node = self.raft_node.lock().expect("raft mutex poisoned");
-        // Anchor at what raft believes this peer already has, not the
-        // leader's own commit — fresh peers are at 0 and §5.3 is skipped.
-        let prev_log_tx_id = node
-            .replication()
-            .peer(peer_id)
-            .map(|p| p.match_index())
-            .unwrap_or(0);
+        let prev_log_tx_id = match anchor_override {
+            Some(a) => a,
+            None => node
+                .replication()
+                .peer(peer_id)
+                .map(|p| p.match_index())
+                .unwrap_or(0),
+        };
         HandshakeSnapshot {
             self_id: node.self_id(),
             term: node.current_term(),

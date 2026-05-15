@@ -99,6 +99,8 @@ impl Consensus {
                 .map(|c| c.replication_poll_ms)
                 .unwrap_or(50),
         );
+        let mut ticker = tokio::time::interval(poll);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let role = *role_rx.borrow_and_update();
             match role {
@@ -134,7 +136,7 @@ impl Consensus {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break,
-                _ = sleep(poll) => {}
+                _ = ticker.tick() => {}
                 changed = role_rx.changed() => {
                     if changed.is_err() { break; }
                 }
@@ -301,6 +303,10 @@ async fn run_peer_push(
         .map(|c| c.append_entries_max_bytes)
         .unwrap_or(64 * 1024);
 
+    // After a handshake reject, retry with the follower's reported
+    // last_term_curr_tx_id instead of walking back via reconnects.
+    let mut anchor_override: Option<u64> = None;
+
     loop {
         if cancel.is_cancelled() {
             return;
@@ -334,7 +340,8 @@ async fn run_peer_push(
             }
         };
 
-        let snap = consensus.replication_leader_handshake_snapshot(peer.peer_id);
+        let snap = consensus
+            .replication_leader_handshake_snapshot(peer.peer_id, anchor_override);
         let handshake = ReplicationLeaderMessage {
             message: Some(replication_leader_message::Message::Handshake(
                 ReplicationLeaderMessageHandshake {
@@ -366,6 +373,10 @@ async fn run_peer_push(
                             "peer={}: handshake rejected reason={} last_term={} last_term_curr_tx_id={}",
                             peer.peer_id, h.reject_reason, h.last_term, h.last_term_curr_tx_id
                         );
+                        // Retry the next handshake anchored at what the
+                        // follower says it has, instead of walking back
+                        // via repeated reconnects.
+                        anchor_override = Some(h.last_term_curr_tx_id);
                         if !backoff_or_cancel(&cancel).await { return; }
                         continue;
                     }
@@ -405,16 +416,23 @@ async fn run_peer_push(
             "peer={}: handshake accepted, seeded match_index={}",
             peer.peer_id, hs_resp.last_term_curr_tx_id
         );
+        anchor_override = None;
 
         let mut tailer = consensus.ledger.wal_tailer();
         let mut next_tx = hs_resp.last_term_curr_tx_id + 1;
         let mut buffer = vec![0u8; max_bytes];
+        // `interval` (not `sleep`) so a high-rate inbound IndexUpdate
+        // stream cannot starve the heartbeat/push cadence — each
+        // `select!` iteration recreates `sleep`, which would reset
+        // the deadline indefinitely under recv pressure.
+        let mut ticker = tokio::time::interval(tick);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return,
-                _ = sleep(tick) => {
+                _ = ticker.tick() => {
                     if !push_one(&consensus, &out_tx, &mut tailer, &mut buffer, &mut next_tx).await {
                         break;
                     }
