@@ -83,11 +83,24 @@ impl Consensus {
         let now = Instant::now();
         let decision = {
             let mut node = self.raft_node.lock().expect("raft mutex poisoned");
+            // Interim: the wire format only carries the leader's
+            // current-term boundary. Prior-term records are missing
+            // until `InstallSnapshot` lands; until then a fresh
+            // follower coming up mid-cluster-history will have a
+            // sparse term log.
+            let records = if handshake_msg.leader_term_first_tx_id != 0 {
+                vec![raft::TermRecord {
+                    term: handshake_msg.leader_term,
+                    start_tx_id: handshake_msg.leader_term_first_tx_id,
+                }]
+            } else {
+                Vec::new()
+            };
             let d = node.validate_handshake(
                 now,
                 handshake_msg.leader_id,
                 handshake_msg.leader_term,
-                handshake_msg.leader_term_first_tx_id,
+                &records,
                 handshake_msg.prev_log_tx_id,
                 handshake_msg.prev_log_term,
             );

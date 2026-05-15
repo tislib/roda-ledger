@@ -561,6 +561,16 @@ impl Persistence for DurablePersistence {
             .unwrap_or_else(|e| panic!("durable: truncate_term_after({tx_id}) failed: {e}"));
     }
 
+    fn iter_term_records(&self) -> Vec<RaftTermRecord> {
+        match self.term.list_records(0, LIST_RECORDS_MAX) {
+            Ok(records) => records.into_iter().map(into_raft_record).collect(),
+            Err(e) => {
+                warn!("durable: iter_term_records storage error: {} (returning empty)", e);
+                Vec::new()
+            }
+        }
+    }
+
     fn vote_term(&self) -> u64 {
         self.vote.get_current_term()
     }

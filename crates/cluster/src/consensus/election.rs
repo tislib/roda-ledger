@@ -28,6 +28,9 @@ impl Consensus {
                 let mut node = self.raft_node.lock().expect("raft mutex poisoned");
                 node.election().start(now)
             };
+            if started {
+                self.notify_role();
+            }
 
             if started {
                 let (requests, term_after) = {
@@ -53,6 +56,7 @@ impl Consensus {
                         let mut node = self.raft_node.lock().expect("raft mutex poisoned");
                         node.election().handle_votes(Instant::now(), responses);
                     }
+                    self.notify_role();
                     let (post_term, post_role) = {
                         let node = self.raft_node.lock().expect("raft mutex poisoned");
                         (node.current_term(), node.role())
