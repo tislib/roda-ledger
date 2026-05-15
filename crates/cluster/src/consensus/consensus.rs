@@ -1,17 +1,26 @@
 use crate::config::Config;
 use crate::consensus::durable::DurablePersistence;
-use crate::consensus::replication_driver::ReplicationTask;
+use crate::consensus::replication::ReplicationInputStream;
 use ledger::ledger::Ledger;
 use proto::node::{
-    NodeRole, PingRequest, PingResponse, ReplicationFollowerMessage, ReplicationLeaderMessage,
+    NodeRole, PingRequest, PingResponse,
     RequestVoteRequest, RequestVoteResponse,
 };
-use raft::{RaftConfig, RaftNode, RequestVote, Role};
+use raft::{NodeId, RaftConfig, RaftNode, RequestVote, Role, Term, TxId};
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use storage::{TermRecord, VoteRecord};
 use tokio::sync::{mpsc, watch};
+
+pub(super) struct HandshakeSnapshot {
+    pub self_id: NodeId,
+    pub term: Term,
+    pub term_first_tx: TxId,
+    pub prev_log_tx_id: TxId,
+    pub prev_log_term: Term,
+    pub leader_commit: TxId,
+}
 
 pub struct Consensus {
     pub(super) ledger: Arc<Ledger>,
@@ -20,8 +29,8 @@ pub struct Consensus {
     pub(super) config: Arc<Config>,
 
     // replication driver
-    pub(super) replication_task_tx: mpsc::Sender<ReplicationTask>,
-    pub(super) replication_task_rx: Mutex<mpsc::Receiver<ReplicationTask>>,
+    pub(super) replication_input_tx: mpsc::Sender<ReplicationInputStream>,
+    pub(super) replication_input_rx: Mutex<Option<mpsc::Receiver<ReplicationInputStream>>>,
 
     // role watcher
     pub(super) role_tx: watch::Sender<Role>,
@@ -54,7 +63,7 @@ impl Consensus {
             vote: durable.vote.clone(),
         };
         let node = RaftNode::new(self_id, peer_ids, persistence, raft_cfg, seed);
-        let (replication_task_tx, replication_task_rx) = mpsc::channel(100);
+        let (replication_input_tx, replication_input_rx) = mpsc::channel(64);
         let (role_tx, _) = watch::channel(node.role());
 
         Ok(Consensus {
@@ -62,8 +71,8 @@ impl Consensus {
             durable,
             raft_node: Mutex::new(node),
             config: Arc::new(config),
-            replication_task_tx,
-            replication_task_rx: Mutex::new(replication_task_rx),
+            replication_input_tx,
+            replication_input_rx: Mutex::new(Some(replication_input_rx)),
             role_tx,
         })
     }
@@ -71,8 +80,8 @@ impl Consensus {
     pub fn new_singleton(config: Config, ledger: Arc<Ledger>) -> Result<Self, String> {
         let durable = DurablePersistence::open(&config.ledger.storage.data_dir)
             .map_err(|e| format!("{}", e))?;
-        let self_id = 0;
-        let peer_ids = vec![];
+        let self_id = 1;
+        let peer_ids = vec![1];
         let raft_cfg = RaftConfig::default();
         let seed = seed_for(self_id);
 
@@ -81,7 +90,7 @@ impl Consensus {
             vote: durable.vote.clone(),
         };
         let node = RaftNode::new(self_id, peer_ids, persistence, raft_cfg, seed);
-        let (replication_task_tx, replication_task_rx) = mpsc::channel(100);
+        let (replication_input_tx, replication_input_rx) = mpsc::channel(64);
         let (role_tx, _) = watch::channel(node.role());
 
         Ok(Consensus {
@@ -89,10 +98,32 @@ impl Consensus {
             durable,
             raft_node: Mutex::new(node),
             config: Arc::new(config),
-            replication_task_tx,
-            replication_task_rx: Mutex::new(replication_task_rx),
+            replication_input_tx,
+            replication_input_rx: Mutex::new(Some(replication_input_rx)),
             role_tx,
         })
+    }
+
+    pub(super) fn replication_leader_handshake_snapshot(
+        &self,
+        peer_id: NodeId,
+    ) -> HandshakeSnapshot {
+        let mut node = self.raft_node.lock().expect("raft mutex poisoned");
+        // Anchor at what raft believes this peer already has, not the
+        // leader's own commit — fresh peers are at 0 and §5.3 is skipped.
+        let prev_log_tx_id = node
+            .replication()
+            .peer(peer_id)
+            .map(|p| p.match_index())
+            .unwrap_or(0);
+        HandshakeSnapshot {
+            self_id: node.self_id(),
+            term: node.current_term(),
+            term_first_tx: node.current_term_first_tx(),
+            prev_log_tx_id,
+            prev_log_term: node.term_at_tx(prev_log_tx_id).unwrap_or(0),
+            leader_commit: node.cluster_commit_index(),
+        }
     }
 
     pub fn request_vote(&self, req: RequestVoteRequest) -> RequestVoteResponse {
@@ -119,11 +150,7 @@ impl Consensus {
     }
 
     pub(super) fn notify_role(&self) {
-        let role = self
-            .raft_node
-            .lock()
-            .expect("raft mutex poisoned")
-            .role();
+        let role = self.raft_node.lock().expect("raft mutex poisoned").role();
         self.role_tx.send_if_modified(|cur| {
             if *cur != role {
                 *cur = role;

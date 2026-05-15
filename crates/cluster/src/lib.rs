@@ -1,6 +1,6 @@
 mod handlers;
 mod consensus;
-mod config;
+pub mod config;
 mod node;
 mod mapping;
 mod entry;

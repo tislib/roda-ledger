@@ -46,7 +46,6 @@ impl ClusterNode {
         self.start_node_server()?;
         self.start_consensus()?;
         self.start_replication_driver()?;
-        self.start_replication_supervisor()?;
 
         Ok(self)
     }
@@ -150,33 +149,6 @@ impl ClusterNode {
                 rt.block_on(async {
                     if let Err(e) = consensus.run_replication_driver(cancellation_token).await {
                         error!("replication loop exited: {}", e);
-                        exit(1);
-                    }
-                });
-            })
-            .map_err(|e| format!("{}", e))?;
-        self.handles.push(handle);
-
-        Ok(())
-    }
-
-    fn start_replication_supervisor(&mut self) -> Result<(), String> {
-        let consensus = self.consensus.clone();
-        let cancellation_token = self.cancellation_token.clone();
-        let handle = thread::Builder::new()
-            .name("replication-supervisor".into())
-            .spawn(move || {
-                let rt = runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .thread_name("replication_supervisor")
-                    .build()
-                    .expect("build dedicated supervisor runtime");
-                rt.block_on(async {
-                    if let Err(e) = consensus
-                        .run_replication_supervisor(cancellation_token)
-                        .await
-                    {
-                        error!("replication supervisor exited: {}", e);
                         exit(1);
                     }
                 });

@@ -50,7 +50,7 @@ impl Node for NodeHandler {
         &self,
         request: Request<Streaming<ReplicationLeaderMessage>>,
     ) -> Result<Response<Self::ReplicationStream>, Status> {
-        let stream = self.consensus.replication(request.into_inner()).await;
+        let stream = self.consensus.replication_stream(request.into_inner()).await;
         Ok(Response::new(stream))
     }
 }

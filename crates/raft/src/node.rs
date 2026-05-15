@@ -328,6 +328,17 @@ impl<P: Persistence> RaftNode<P> {
         }
     }
 
+    /// Driver calls on every leader message a follower processes
+    /// (heartbeat or WAL update) so the election timer does not fire
+    /// while the leader is actively pushing. Handshake-only validation
+    /// still applies; this just keeps the follower from triggering
+    /// a spurious election under steady-state replication.
+    pub fn note_leader_activity(&mut self, now: Instant) {
+        if !self.role().is_leader() {
+            self.election_timer.reset(now);
+        }
+    }
+
     /// Returns the first `tx_id` of the leader's current term, or `0`
     /// when not leader / no entries yet in this term. Used by the
     /// leader-side cluster driver to populate the handshake message.
