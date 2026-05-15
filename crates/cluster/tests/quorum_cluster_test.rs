@@ -1,7 +1,7 @@
 //! `Quorum` integration with the supervisor/leader/replication path.
 
 use ::proto::ledger::WaitLevel;
-use cluster_test_utils::{ClusterTestingConfig, ClusterTestingControl};
+use cluster::testing::{ClusterTestingConfig, ClusterTestingControl};
 use std::time::{Duration, Instant};
 
 const ACCOUNT: u64 = 1;

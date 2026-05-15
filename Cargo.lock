@@ -415,7 +415,6 @@ dependencies = [
  "bytes",
  "clap",
  "client",
- "cluster-test-utils",
  "criterion",
  "ledger",
  "log",
@@ -436,24 +435,6 @@ dependencies = [
  "toml",
  "tonic",
  "tonic-reflection",
-]
-
-[[package]]
-name = "cluster-test-utils"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "arc-swap",
- "client",
- "cluster",
- "ledger",
- "proto",
- "rand 0.8.5",
- "spdlog-rs",
- "storage",
- "tempfile",
- "tokio",
- "tonic",
 ]
 
 [[package]]
@@ -2321,7 +2302,6 @@ dependencies = [
  "anyhow",
  "client",
  "cluster",
- "cluster-test-utils",
  "ledger",
  "libtest-mimic",
  "proto",

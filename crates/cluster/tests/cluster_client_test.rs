@@ -16,7 +16,7 @@
 
 use ::proto::ledger::WaitLevel;
 use client::{ClusterClient, NodeClient, RetryConfig};
-use cluster_test_utils::{ClusterTestingConfig, ClusterTestingControl};
+use cluster::testing::{ClusterTestingConfig, ClusterTestingControl};
 use std::time::Duration;
 use storage::entities::SYSTEM_ACCOUNT_ID;
 

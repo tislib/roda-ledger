@@ -4,7 +4,7 @@
 use ::proto::ledger::WaitLevel;
 use cluster::Config;
 use cluster::config::ConfigError;
-use cluster_test_utils::{ClusterTestingConfig, ClusterTestingControl};
+use cluster::testing::{ClusterTestingConfig, ClusterTestingControl};
 use spdlog::error;
 use std::time::Duration;
 
